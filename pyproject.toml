@@ -4,13 +4,36 @@ build-backend = "hatchling.build"
 
 [project]
 name = "astropilote"
-version = "1.0.0"
-description = "Open-source Hybrid RAG & Stateful MCP Agent for Astronomy Planning and Remote Observatories."
+version = "1.1.1"
+description = "Local-first open-source astronomy & astrophotography copilot with exact Astropy ephemeris, full OpenNGC catalog, ASTAP/Astrometry WCS plate-solving, N.I.N.A./Stellarium exports, and MCP server."
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
-    { name = "AstroPilote — Albert School × Mines Paris – Generative AI I" }
+    { name = "Guillaume Rabeau (Waxguillermo)" },
+]
+keywords = [
+    "astronomy",
+    "astrophotography",
+    "ephemeris",
+    "openngc",
+    "plate-solving",
+    "astropy",
+    "mcp",
+    "ollama",
+    "local-llm",
+    "nina",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Astronomy",
 ]
 dependencies = [
     "pydantic>=2.7.0",
@@ -19,44 +42,46 @@ dependencies = [
     "anthropic>=0.40.0",
     "httpx>=0.27.0",
     "bm25s>=0.2.0",
-    "sentence-transformers>=3.1.0",
-    "qdrant-client>=1.11.0",
     "numpy>=1.26.0",
-    "skyfield>=1.49",
     "fastapi>=0.115.0",
     "uvicorn>=0.30.0",
     "astropy>=6.0.0",
     "pillow>=10.0.0",
     "timezonefinder>=6.5.0",
-    "torch>=2.2.0",
     "langgraph>=0.2.0",
     "mcp>=2,<3",
-    "langgraph-checkpoint-sqlite>=3,<4",
+]
+
+[project.optional-dependencies]
+semantic = [
+    "fastembed>=0.4.0",
+]
+tracing = [
     "arize-phoenix-otel>=0.17.3",
     "openinference-instrumentation-anthropic>=3.3.7",
     "openinference-instrumentation-langchain>=0.1.88",
     "openinference-semantic-conventions>=0.1.46",
 ]
-
-[project.optional-dependencies]
 dev = [
     "pytest>=8.3.0",
     "ruff>=0.6.0",
-    "ipykernel>=6.29.0",
-    "matplotlib>=3.9.0",
-    "nbformat>=5.10.0",
 ]
-opt = [
-    "gepa>=0.1.4",
-]
+
+[project.scripts]
+astropilote = "astropilote.app.main:main"
+astropilote-mcp = "astropilote.mcp.sky_server:main"
+
+[project.urls]
+Homepage = "https://github.com/Waxguillermo/Astropilote"
+Repository = "https://github.com/Waxguillermo/Astropilote"
+Issues = "https://github.com/Waxguillermo/Astropilote/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/astropilote"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
-extend-exclude = ["*.ipynb"]
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
+from contextlib import closing
 from functools import lru_cache
 
 from astropilote.agent.schemas import CATALOG_NAMES, CatalogName
@@ -28,6 +30,7 @@ _SENSOR_LABELS: dict[str, str] = {
     "APS-C": "APS-C (23.5 x 15.6 mm)",
     "micro-4/3": "Micro 4/3 (17.3 x 13.0 mm)",
     "1-inch": "1-inch (13.2 x 8.8 mm)",
+    "1-inch-square": "1-inch square IMX533 (11.31 x 11.31 mm)",
     "1/2.8-inch": "1/2.8-inch (5.57 x 3.13 mm)",
     "smartphone": "Smartphone (7.6 x 5.7 mm)",
 }
@@ -73,7 +76,7 @@ _APPEARANCE_BY_TYPE: dict[str, str] = {
         "against the background sky."
     ),
     "cluster_with_nebulosity": (
-        "Bright open star cluster embedded inside a glowing emission or reflection nebula — combining pinpoint jewel-like stars "
+        "Bright open star cluster embedded inside a glowing emission or reflection nebula, combining pinpoint jewel-like stars "
         "with surrounding gaseous filaments."
     ),
 }
@@ -241,7 +244,7 @@ def compute_shooting_guide(
     )
     if doc_id in ("M042", "M031"):
         appearance_desc += (
-            " Note: Has a very high-dynamic-range core that can saturate on long exposures — combine short (10s–30s) "
+            " Note: Has a very high-dynamic-range core that can saturate on long exposures; combine short (10s–30s) "
             "and long exposures (HDR) to preserve core detail."
         )
 
@@ -299,7 +302,7 @@ def compute_shooting_guide(
             guide_lbl = "Equatorial GoTo with autoguiding + dithering every 3 frames"
         else:
             rec_s = "60s – 120s" if eff_focal <= 600 else "30s – 60s"
-            guide_lbl = "Equatorial GoTo (unguided — refine polar alignment)"
+            guide_lbl = "Equatorial GoTo (unguided, refine polar alignment)"
         if doc_id in ("M042", "M031", "M013"):
             rec_s += " + 15s–30s short subs to avoid saturating the bright core"
         sub_exp = f"{rec_s} ({guide_lbl})"
@@ -431,8 +434,39 @@ def load_documents_lookup() -> tuple[dict[str, dict], dict[str, str]]:
     return by_id, alias_map
 
 
-def resolve_object_record(identifier: str) -> dict | None:
-    """Resolve an object ID, NGC number, or common name to its document record."""
+def lookup_openngc_object(identifier: str) -> dict | None:
+    """Look up any of the ~13,000+ OpenNGC objects in the local SQLite catalog index."""
+    db_path = settings.sqlite_index_path
+    if not db_path.exists():
+        return None
+    norm = normalize_object_id(identifier)
+    raw_up = identifier.strip().upper()
+    compact = raw_up.replace(" ", "")
+    candidates = list(dict.fromkeys([norm, raw_up, compact]))
+    try:
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+            for key in candidates:
+                row = conn.execute(
+                    "SELECT record_json FROM catalog_objects WHERE doc_id = ?", (key,)
+                ).fetchone()
+                if row:
+                    return json.loads(row[0])
+            for key in candidates:
+                row = conn.execute(
+                    "SELECT o.record_json FROM catalog_aliases a "
+                    "JOIN catalog_objects o ON o.doc_id = a.doc_id "
+                    "WHERE a.alias_norm = ? LIMIT 1",
+                    (key,),
+                ).fetchone()
+                if row:
+                    return json.loads(row[0])
+    except sqlite3.Error:
+        return None
+    return None
+
+
+def resolve_object_record(identifier: str, *, curated_only: bool = False) -> dict | None:
+    """Resolve an object ID, NGC/IC number, or common name (curated corpus first, then full OpenNGC)."""
     by_id, alias_map = load_documents_lookup()
     norm = normalize_object_id(identifier)
     if norm in by_id:
@@ -443,7 +477,9 @@ def resolve_object_record(identifier: str) -> dict | None:
     compact = key.replace(" ", "")
     if compact in alias_map:
         return by_id[alias_map[compact]]
-    return None
+    if curated_only:
+        return None
+    return lookup_openngc_object(identifier)
 
 
 def search_catalog(

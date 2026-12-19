@@ -11,7 +11,9 @@ import httpx
 from astropilote.ingest.catalog import CatalogTarget
 
 WIKIPEDIA_API_URL = "https://en.wikipedia.org/w/api.php"
-USER_AGENT = "AstroPilote-Albert-School-x-Mines-Paris-Project/1.1 (https://github.com/Waxguillermo/Astropilote; academic RAG research)"
+USER_AGENT = (
+    "AstroPilote/1.0 (https://github.com/Waxguillermo/Astropilote; open-source astronomy planner)"
+)
 
 
 def _cache_path(wiki_cache_dir: Path, doc_id: str) -> Path:

@@ -7,17 +7,12 @@ from typing import Any
 
 from astropilote.agent.i18n import language_name
 from astropilote.agent.schemas import Chunk, ConversationTurn, PlanItem
+from astropilote.retrieval.hybrid import strip_chunk_header
 
 
 def clean_chunk_body(txt: str, max_chars: int = 1400) -> str:
     """Strip indexing header prefixes while preserving the full Wikipedia/guide passage (~1,400 chars)."""
-    cleaned = txt
-    if cleaned.startswith("[") and "]\n" in cleaned:
-        cleaned = cleaned.split("]\n", 1)[1]
-    if cleaned.startswith("Section:"):
-        parts = cleaned.split("\n", 1)
-        cleaned = parts[1] if len(parts) > 1 else cleaned
-    cleaned = cleaned.strip()
+    cleaned = strip_chunk_header(txt)
     if len(cleaned) <= max_chars:
         return cleaned
     clipped = cleaned[:max_chars].rsplit(" ", 1)[0]

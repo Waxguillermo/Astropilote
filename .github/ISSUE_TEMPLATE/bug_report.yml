@@ -1,0 +1,27 @@
+name: Bug Report
+description: Report a bug, ephemeris discrepancy, or UI issue in AstroPilote
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug or unexpected astronomy calculation.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start AstroPilote with `uv run astropilote`
+        2. Ask "..." or upload photo ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, LLM backend (Ollama model / LM Studio / API), and ASTAP status
+      placeholder: "macOS 15, Python 3.12, Ollama qwen2.5:14b"

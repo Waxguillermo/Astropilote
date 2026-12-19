@@ -1,13 +1,13 @@
-# Data Card — AstroPilote Corpus v2 (`567` Astronomical Documents)
+# Data Card — AstroPilote OpenNGC & Astronomy Knowledge Base
 
 ## 1. Overview & Motivation
 
-**AstroPilote** combines encyclopedic text descriptions (for visual appearance, star-hopping tips, and astrophotography framing/filter guidance) with structured astrometric metadata (for exact altitude, airmass, field-of-view, and WCS plate-solving calculations).
+**AstroPilote** combines the complete **OpenNGC deep-sky database (~13,372 localized objects)** in SQLite WAL with a **567-document curated encyclopedic knowledge base** (`447` deep-sky articles + `88` official IAU constellations + `32` practical observing & astrophotography guides) indexed via **SQLite FTS5 + BM25** (and optional ONNX semantic vectors).
 
-To satisfy the course requirement of a **coherent ~500-document corpus** with rich metadata filtering, we assemble **567 curated astronomical entities** (`447` point-localizable deep-sky objects + `88` official IAU constellations + `32` practical observing & astrophotography guides) by joining two open-data sources:
+Two open-data sources are fetched at build/runtime (neither is redistributed inside this MIT repository):
 
-1. **English Wikipedia Astronomy Articles** (Textual RAG Corpus)
-2. **OpenNGC Database** (Structured Astrometric & Photometric Metadata)
+1. **OpenNGC Database** (Structured Astrometric & Photometric Metadata — CC BY-SA 4.0)
+2. **English Wikipedia Astronomy Articles** (Textual Observing & Astrophotography Guides — CC BY-SA 4.0)
 
 ---
 
@@ -38,14 +38,14 @@ To satisfy the course requirement of a **coherent ~500-document corpus** with ri
 
 ## 4. Document & Chunk Schema
 
-Each chunk indexed in BM25 and Qdrant carries:
+Each chunk indexed in SQLite FTS5 and BM25 carries:
 
 - `chunk_id` (`str`): Unique chunk identifier, e.g., `M031#observation-0`
 - `doc_id` (`str`): Canonical object identifier used as `gold_docs` in `eval/golden.jsonl` (e.g., `M031`, `C014`, `NGC7000`, `CON_ORI`)
 - `title` (`str`): Primary name (e.g., `"Andromeda Galaxy (Messier 31)"`)
 - `section` (`str`): Article section title (e.g., `"Observation"`, `"Characteristics"`)
 - `text` (`str`): Context-enriched passage (prepended with object header + cleaned section text, $\le 400$ tokens)
-- **Structured Metadata (for Qdrant payload filtering & agent tools)**:
+- **Structured Metadata (for SQLite filtering & agent tools)**:
   - `catalog` (`Literal["Messier", "Caldwell", "Herschel", "Constellation", "Astrophoto", "Guide"]`)
   - `object_type` (`str`): `"galaxy"`, `"emission_nebula"`, `"planetary_nebula"`, `"globular_cluster"`, `"open_cluster"`, `"supernova_remnant"`, `"constellation"`, `"guide"`
   - `constellation` (`str`): 3-letter IAU code (e.g., `"AND"`, `"HER"`, `"CYG"`)

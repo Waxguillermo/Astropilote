@@ -78,7 +78,7 @@ _DEFAULT_STREAM_GROUNDED_ANSWER = stream_grounded_answer
 _DEFAULT_ROUTE_QUERY_WITH_LLM = route_query_with_llm
 _DEFAULT_PLAN_REACT_STEP = plan_react_step_with_llm
 
-# Protects Qdrant local SQLite / MPS tensor inference when multiple `search_catalog` calls run in a step
+# Serializes concurrent `search_catalog` initialization across parallel tool threads
 _SEARCH_CATALOG_LOCK = threading.Lock()
 
 _VALID_SENSOR_FORMATS: tuple[SensorFormat, ...] = (
@@ -86,6 +86,7 @@ _VALID_SENSOR_FORMATS: tuple[SensorFormat, ...] = (
     "full-frame",
     "micro-4/3",
     "1-inch",
+    "1-inch-square",
     "1/2.8-inch",
     "smartphone",
 )

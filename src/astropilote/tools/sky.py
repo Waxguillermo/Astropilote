@@ -1,7 +1,7 @@
-"""Astronomical ephemeris and visibility tools (`night`, `visibility`).
+"""Astronomical ephemeris and visibility tools (`night`, `visibility`, `planets`).
 
-Uses exact spherical astronomy (IAU GMST + solar/lunar orbital ephemerides compatible with Skyfield)
-so calculations run deterministically in < 1 ms without requiring external JPL BSP downloads.
+Uses Astropy topocentric coordinates (`get_body`, `AltAz`, `SkyCoord`) with J2000→date precession,
+topocentric lunar parallax, Pickering (2002) airmass, and worldwide IANA timezone / DST lookup.
 """
 
 from __future__ import annotations
@@ -11,22 +11,46 @@ from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import numpy as np
+from astropy import units as u
+from astropy.coordinates import AltAz, EarthLocation, SkyCoord, get_body
+from astropy.time import Time
+
 from astropilote.config import settings
 from astropilote.optics import angular_separation_deg
 from astropilote.tools.catalog import resolve_object_record
 
 COMPASS_DIRS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 
+SOLAR_SYSTEM_PLANETS: dict[str, dict[str, str]] = {
+    "mercury": {"doc_id": "PLANET_MERCURY", "title": "Mercury (Planet)", "object_type": "planet"},
+    "venus": {"doc_id": "PLANET_VENUS", "title": "Venus (Planet)", "object_type": "planet"},
+    "mars": {"doc_id": "PLANET_MARS", "title": "Mars (Planet)", "object_type": "planet"},
+    "jupiter": {"doc_id": "PLANET_JUPITER", "title": "Jupiter (Planet)", "object_type": "planet"},
+    "saturn": {"doc_id": "PLANET_SATURN", "title": "Saturn (Planet)", "object_type": "planet"},
+    "uranus": {"doc_id": "PLANET_URANUS", "title": "Uranus (Planet)", "object_type": "planet"},
+    "neptune": {"doc_id": "PLANET_NEPTUNE", "title": "Neptune (Planet)", "object_type": "planet"},
+}
 
-@lru_cache(maxsize=1)
-def _get_skyfield_timescale():
-    """Return Skyfield's builtin IAU timescale (`load.timescale(builtin=True)`) if installed."""
-    try:
-        from skyfield.api import load
-
-        return load.timescale(builtin=True)
-    except (ImportError, OSError):
-        return None
+_PLANET_ALIASES: dict[str, str] = {
+    "mercury": "mercury",
+    "mercure": "mercury",
+    "planet_mercury": "mercury",
+    "venus": "venus",
+    "vénus": "venus",
+    "planet_venus": "venus",
+    "mars": "mars",
+    "planet_mars": "mars",
+    "jupiter": "jupiter",
+    "planet_jupiter": "jupiter",
+    "saturn": "saturn",
+    "saturne": "saturn",
+    "planet_saturn": "saturn",
+    "uranus": "uranus",
+    "planet_uranus": "uranus",
+    "neptune": "neptune",
+    "planet_neptune": "neptune",
+}
 
 
 @lru_cache(maxsize=1)
@@ -35,26 +59,6 @@ def _get_timezone_finder():
     from timezonefinder import TimezoneFinder
 
     return TimezoneFinder(in_memory=True)
-
-
-def _julian_date(dt_utc: datetime) -> float:
-    """Compute Julian Date for a UTC datetime."""
-    ts = dt_utc.replace(tzinfo=UTC).timestamp()
-    return (ts / 86400.0) + 2440587.5
-
-
-def _gmst_degrees(jd: float, dt_utc: datetime | None = None) -> float:
-    """Compute Greenwich Mean Sidereal Time (GMST) in degrees [0, 360) using Skyfield IAU 2000B or analytical formula."""
-    sf_ts = _get_skyfield_timescale()
-    if sf_ts is not None and dt_utc is not None:
-        try:
-            t = sf_ts.from_datetime(dt_utc.replace(tzinfo=UTC))
-            return float(t.gmst * 15.0) % 360.0
-        except (ValueError, TypeError, AttributeError):
-            pass
-    d = jd - 2451545.0
-    gmst = 280.46061837 + 360.98564736629 * d
-    return gmst % 360.0
 
 
 def _format_utc_offset(offset_h: float) -> str:
@@ -101,7 +105,7 @@ def _resolve_timezone_details(
 
 
 def _resolve_timezone_info(lat: float, lon: float, d: date) -> tuple[float, str]:
-    """Resolve civil timezone offset in hours (`float`) and human-readable label via `TimezoneFinder` + `ZoneInfo`."""
+    """Resolve civil timezone offset in hours (`float`) and human-readable label."""
     offset_h, label, _, _ = _resolve_timezone_details(lat, lon, d)
     return offset_h, label
 
@@ -109,42 +113,55 @@ def _resolve_timezone_info(lat: float, lon: float, d: date) -> tuple[float, str]
 def _local_to_utc_naive(
     t_local_naive: datetime, tz: ZoneInfo | None, fallback_offset_h: float
 ) -> datetime:
-    """Convert a naive local wall-clock datetime to naive UTC, respecting exact DST transitions if `tz` is known."""
+    """Convert a naive local wall-clock datetime to naive UTC, respecting exact DST transitions."""
     if tz is not None:
         aware = t_local_naive.replace(tzinfo=tz)
         return aware.astimezone(UTC).replace(tzinfo=None)
     return t_local_naive - timedelta(hours=fallback_offset_h)
 
 
-def _altaz_from_lst(
-    ra_deg: float,
-    dec_deg: float,
-    lst_deg: float,
-    sin_lat: float,
-    cos_lat: float,
-) -> tuple[float, float, str]:
-    """Fast inner spherical conversion from precomputed `lst_deg`, `sin_lat`, `cos_lat`."""
-    ha_rad = math.radians((lst_deg - ra_deg) % 360.0)
-    dec_rad = math.radians(dec_deg)
+def _compass_from_az(az_deg: float) -> str:
+    return COMPASS_DIRS[int(((az_deg + 22.5) % 360.0) // 45)]
 
-    sin_alt = math.sin(dec_rad) * sin_lat + math.cos(dec_rad) * cos_lat * math.cos(ha_rad)
-    sin_alt = max(-1.0, min(1.0, sin_alt))
-    alt_rad = math.asin(sin_alt)
 
-    cos_alt = math.cos(alt_rad)
-    if abs(cos_alt) < 1e-9 or abs(cos_lat) < 1e-9:
-        az_deg = 0.0
-    else:
-        cos_az = (math.sin(dec_rad) - math.sin(alt_rad) * sin_lat) / (cos_alt * cos_lat)
-        cos_az = max(-1.0, min(1.0, cos_az))
-        az_deg = math.degrees(math.acos(cos_az))
-        if math.sin(ha_rad) > 0:
-            az_deg = 360.0 - az_deg
+def compute_pickering_airmass(alt_deg: float) -> float | None:
+    """Compute atmospheric airmass using Pickering (2002), accurate down to low horizon altitudes."""
+    if alt_deg <= 0.0:
+        return None
+    h = max(0.5, float(alt_deg))
+    denom = math.sin(math.radians(h + 244.0 / (165.0 + 47.0 * (h**1.1))))
+    if denom <= 0:
+        return None
+    return round(1.0 / denom, 2)
 
-    alt_deg = round(math.degrees(alt_rad), 1)
-    az_deg = round(az_deg % 360.0, 1)
-    compass = COMPASS_DIRS[int(((az_deg + 22.5) % 360.0) // 45)]
-    return alt_deg, az_deg, compass
+
+def lst_degrees(dt_utc: datetime, lon_deg: float) -> float:
+    """Compute Local Mean Sidereal Time in degrees [0, 360) via Astropy."""
+    t = Time(dt_utc.replace(tzinfo=UTC))
+    return float(t.sidereal_time("mean", longitude=lon_deg * u.deg).deg) % 360.0
+
+
+def sun_altitudes_deg(lat_deg: float, lon_deg: float, utc_datetimes: list[datetime]) -> list[float]:
+    """Vectorized Astropy topocentric Sun altitudes (deg) for a list of UTC datetimes."""
+    if not utc_datetimes:
+        return []
+    location = EarthLocation(lat=lat_deg * u.deg, lon=lon_deg * u.deg, height=0 * u.m)
+    times = Time([dt.replace(tzinfo=UTC) for dt in utc_datetimes])
+    frame = AltAz(
+        obstime=times, location=location, pressure=1013.25 * u.hPa, temperature=10 * u.deg_C
+    )
+    alts = get_body("sun", times, location).transform_to(frame).alt.deg
+    return [float(a) for a in np.asarray(alts, dtype=float)]
+
+
+def moon_radec_at(dt_utc: datetime, lat_deg: float, lon_deg: float) -> tuple[float, float, int]:
+    """Compute topocentric Moon `(ra_deg, dec_deg, illum_pct)` via Astropy."""
+    location = EarthLocation(lat=lat_deg * u.deg, lon=lon_deg * u.deg, height=0 * u.m)
+    t = Time(dt_utc.replace(tzinfo=UTC))
+    sun_c = get_body("sun", t, location)
+    moon_c = get_body("moon", t, location)
+    illum_pct, _ = _moon_illumination_and_phase(sun_c, moon_c)
+    return float(moon_c.ra.deg) % 360.0, float(moon_c.dec.deg), illum_pct
 
 
 def radec_to_altaz(
@@ -154,32 +171,17 @@ def radec_to_altaz(
     lon_deg: float,
     dt_utc: datetime,
 ) -> tuple[float, float, str]:
-    """Compute `(altitude_deg, azimuth_deg, compass_dir)` for J2000 `(ra_deg, dec_deg)` at `dt_utc`."""
-    jd = _julian_date(dt_utc)
-    lst_deg = (_gmst_degrees(jd, dt_utc) + lon_deg) % 360.0
-    lat_rad = math.radians(lat_deg)
-    return _altaz_from_lst(ra_deg, dec_deg, lst_deg, math.sin(lat_rad), math.cos(lat_rad))
-
-
-def _sun_ecliptic_and_radec(jd: float) -> tuple[float, float, float]:
-    """Analytical solar ecliptic longitude (deg) and J2000 RA/Dec (deg) accurate to ~0.02 deg."""
-    n = jd - 2451545.0
-    mean_lon = (280.460 + 0.9856474 * n) % 360.0
-    mean_anom = math.radians((357.528 + 0.9856003 * n) % 360.0)
-    ecl_lon_deg = (mean_lon + 1.915 * math.sin(mean_anom) + 0.020 * math.sin(2 * mean_anom)) % 360.0
-    ecl_lon = math.radians(ecl_lon_deg)
-    obliquity = math.radians(23.439 - 0.0000004 * n)
-    ra = (
-        math.degrees(math.atan2(math.cos(obliquity) * math.sin(ecl_lon), math.cos(ecl_lon))) % 360.0
+    """Compute topocentric `(altitude_deg, azimuth_deg, compass_dir)` for J2000 `(ra_deg, dec_deg)`."""
+    location = EarthLocation(lat=lat_deg * u.deg, lon=lon_deg * u.deg, height=0 * u.m)
+    obstime = Time(dt_utc.replace(tzinfo=UTC))
+    frame = AltAz(
+        obstime=obstime, location=location, pressure=1013.25 * u.hPa, temperature=10 * u.deg_C
     )
-    dec = math.degrees(math.asin(math.sin(obliquity) * math.sin(ecl_lon)))
-    return ecl_lon_deg, ra, dec
-
-
-def _sun_radec(jd: float) -> tuple[float, float]:
-    """Analytical solar RA/Dec (deg) accurate to ~0.02 deg."""
-    _, ra, dec = _sun_ecliptic_and_radec(jd)
-    return ra, dec
+    coord = SkyCoord(ra=ra_deg * u.deg, dec=dec_deg * u.deg, frame="icrs")
+    altaz = coord.transform_to(frame)
+    alt_deg = round(float(altaz.alt.deg), 1)
+    az_deg = round(float(altaz.az.deg) % 360.0, 1)
+    return alt_deg, az_deg, _compass_from_az(az_deg)
 
 
 def _moon_phase_label(elongation_deg: float, illum_pct: int) -> str:
@@ -201,54 +203,101 @@ def _moon_phase_label(elongation_deg: float, illum_pct: int) -> str:
     return "Waning Crescent"
 
 
-def _moon_radec_and_phase(jd: float) -> tuple[float, float, int]:
-    """Analytical lunar RA/Dec (deg) and illuminated fraction percentage [0, 100]."""
-    ra, dec, illum_pct, _ = _moon_radec_phase_and_label(jd)
-    return ra, dec, illum_pct
+def _moon_illumination_and_phase(sun_gcrs: SkyCoord, moon_gcrs: SkyCoord) -> tuple[int, str]:
+    """Compute exact lunar illumination percentage and phase label from Astropy Sun & Moon coordinates."""
+    sep = sun_gcrs.separation(moon_gcrs)
+    sun_dist = sun_gcrs.distance
+    moon_dist = moon_gcrs.distance
+    # Phase angle i via law of sines/atan2 on Earth-Moon-Sun triangle
+    phase_angle = np.arctan2(
+        sun_dist * np.sin(sep),
+        moon_dist - sun_dist * np.cos(sep),
+    )
+    illum_frac = float((1.0 + np.cos(phase_angle)) / 2.0)
+    illum_pct = int(round(max(0.0, min(1.0, illum_frac)) * 100.0))
+
+    # Signed ecliptic longitude difference for waxing vs waning
+    sun_ecl_lon = float(sun_gcrs.geocentrictrueecliptic.lon.deg)
+    moon_ecl_lon = float(moon_gcrs.geocentrictrueecliptic.lon.deg)
+    elongation_deg = (moon_ecl_lon - sun_ecl_lon) % 360.0
+    return illum_pct, _moon_phase_label(elongation_deg, illum_pct)
 
 
-def _moon_radec_phase_and_label(jd: float) -> tuple[float, float, int, str]:
-    """Analytical lunar RA/Dec (deg), illumination percentage [0, 100], and phase name."""
-    d = jd - 2451545.0
-    l_prime_deg = (218.316 + 13.176396 * d) % 360.0
-    m_moon = math.radians((134.963 + 13.064993 * d) % 360.0)
-    f_arg = math.radians((93.272 + 13.229350 * d) % 360.0)
-
-    moon_ecl_lon_deg = (l_prime_deg + 6.289 * math.sin(m_moon)) % 360.0
-    ecl_lon = math.radians(moon_ecl_lon_deg)
-    ecl_lat = math.radians(5.128 * math.sin(f_arg))
-    obliquity = math.radians(23.439)
-
-    sin_dec = math.sin(ecl_lat) * math.cos(obliquity) + math.cos(ecl_lat) * math.sin(
-        obliquity
-    ) * math.sin(ecl_lon)
-    dec = math.degrees(math.asin(max(-1.0, min(1.0, sin_dec))))
-    y = math.sin(ecl_lon) * math.cos(obliquity) - math.tan(ecl_lat) * math.sin(obliquity)
-    x = math.cos(ecl_lon)
-    ra = math.degrees(math.atan2(y, x)) % 360.0
-
-    sun_ecl_lon_deg, sun_ra, sun_dec = _sun_ecliptic_and_radec(jd)
-    cos_psi = math.sin(math.radians(sun_dec)) * math.sin(math.radians(dec)) + math.cos(
-        math.radians(sun_dec)
-    ) * math.cos(math.radians(dec)) * math.cos(math.radians(ra - sun_ra))
-    cos_psi = max(-1.0, min(1.0, cos_psi))
-    illum_pct = int(round(((1.0 - cos_psi) / 2.0) * 100.0))
-    elongation_deg = (moon_ecl_lon_deg - sun_ecl_lon_deg) % 360.0
-    phase_name = _moon_phase_label(elongation_deg, illum_pct)
-    return ra, dec, illum_pct, phase_name
+def _compute_visible_planets(
+    location: EarthLocation,
+    dark_times: Time,
+    dark_time_strs: list[str],
+) -> list[dict]:
+    """Compute peak altitude & observing windows for major Solar System planets across dark slots."""
+    if len(dark_time_strs) == 0:
+        return []
+    frame = AltAz(
+        obstime=dark_times, location=location, pressure=1013.25 * u.hPa, temperature=10 * u.deg_C
+    )
+    results: list[dict] = []
+    for name in ("mercury", "venus", "mars", "jupiter", "saturn"):
+        body = get_body(name, dark_times, location)
+        altaz = body.transform_to(frame)
+        alts = np.asarray(altaz.alt.deg, dtype=float)
+        azs = np.asarray(altaz.az.deg, dtype=float)
+        best_idx = int(np.argmax(alts))
+        max_alt = round(float(alts[best_idx]), 1)
+        if max_alt < 5.0:
+            continue
+        best_az = round(float(azs[best_idx]) % 360.0, 1)
+        mid_idx = len(dark_time_strs) // 2
+        results.append(
+            {
+                "name": name.capitalize(),
+                "doc_id": SOLAR_SYSTEM_PLANETS[name]["doc_id"],
+                "observable": max_alt >= 15.0,
+                "max_altitude_deg": max_alt,
+                "best_time_local": dark_time_strs[best_idx],
+                "best_azimuth_deg": best_az,
+                "best_direction": _compass_from_az(best_az),
+                "ra_deg": round(float(body[mid_idx].ra.deg), 2),
+                "dec_deg": round(float(body[mid_idx].dec.deg), 2),
+            }
+        )
+    results.sort(key=lambda p: p["max_altitude_deg"], reverse=True)
+    return results
 
 
 @lru_cache(maxsize=256)
 def _compute_night_ephemeris_cached(lat_r: float, lon_r: float, obs_date_iso: str) -> dict:
-    """Cached core ephemeris calculation keyed on 3-decimal `(lat, lon)` and ISO date."""
+    """Cached core topocentric Astropy ephemeris keyed on 3-decimal `(lat, lon)` and ISO date."""
     d = date.fromisoformat(obs_date_iso)
     tz_offset_hours, tz_label, tz_name, tz_obj = _resolve_timezone_details(lat_r, lon_r, d)
-    lat_rad = math.radians(lat_r)
-    sin_lat = math.sin(lat_rad)
-    cos_lat = math.cos(lat_rad)
+    location = EarthLocation(lat=lat_r * u.deg, lon=lon_r * u.deg, height=0 * u.m)
 
-    # Sweep 15:00 local on day `d` through 09:00 local on `d + 1` (18 hours in 5-min steps)
+    # Vectorized sweep: 15:00 local on day `d` through 09:00 local on `d + 1` in 5-min steps (217 samples)
     start_local = datetime(d.year, d.month, d.day, 15, 0)
+    local_dts = [start_local + timedelta(minutes=mins) for mins in range(0, 18 * 60 + 1, 5)]
+    time_strs = [dt.strftime("%H:%M") for dt in local_dts]
+    utc_dts = [
+        _local_to_utc_naive(dt, tz_obj, tz_offset_hours).replace(tzinfo=UTC) for dt in local_dts
+    ]
+
+    times = Time(utc_dts)
+    altaz_frame = AltAz(
+        obstime=times, location=location, pressure=1013.25 * u.hPa, temperature=10 * u.deg_C
+    )
+
+    sun_coords = get_body("sun", times, location)
+    moon_coords = get_body("moon", times, location)
+    sun_alts = np.asarray(sun_coords.transform_to(altaz_frame).alt.deg, dtype=float)
+    moon_alts = np.asarray(moon_coords.transform_to(altaz_frame).alt.deg, dtype=float)
+
+    # Midnight (23:30 local) reference for Moon RA/Dec & illumination
+    mid_local = datetime(d.year, d.month, d.day, 23, 30)
+    mid_utc = _local_to_utc_naive(mid_local, tz_obj, tz_offset_hours).replace(tzinfo=UTC)
+    mid_time = Time(mid_utc)
+    sun_mid = get_body("sun", mid_time, location)
+    moon_mid = get_body("moon", mid_time, location)
+    moon_ra_deg = float(moon_mid.ra.deg) % 360.0
+    moon_dec_deg = float(moon_mid.dec.deg)
+    moon_illum_pct, moon_phase_name = _moon_illumination_and_phase(sun_mid, moon_mid)
+
     sunset_local: str | None = None
     sunrise_local: str | None = None
     nautical_dark_start: str | None = None
@@ -260,25 +309,17 @@ def _compute_night_ephemeris_cached(lat_r: float, lon_r: float, obs_date_iso: st
     moon_set: str | None = None
     moon_rise: str | None = None
 
-    prev_sun_alt: float | None = None
-    prev_moon_alt: float | None = None
-    min_sun_alt = 90.0
+    min_sun_alt = float(np.min(sun_alts))
     dark_samples = 0
     moonless_dark_samples = 0
+    prev_sun_alt: float | None = None
+    prev_moon_alt: float | None = None
 
-    for mins in range(0, 18 * 60 + 1, 5):
-        t_local = start_local + timedelta(minutes=mins)
-        t_str = t_local.strftime("%H:%M")
-        t_utc = _local_to_utc_naive(t_local, tz_obj, tz_offset_hours)
-        jd = _julian_date(t_utc)
-        lst_deg = (_gmst_degrees(jd, t_utc) + lon_r) % 360.0
-
-        s_ra, s_dec = _sun_radec(jd)
-        s_alt, _, _ = _altaz_from_lst(s_ra, s_dec, lst_deg, sin_lat, cos_lat)
-        min_sun_alt = min(min_sun_alt, s_alt)
-
-        m_ra, m_dec, step_illum = _moon_radec_and_phase(jd)
-        m_alt, _, _ = _altaz_from_lst(m_ra, m_dec, lst_deg, sin_lat, cos_lat)
+    # Use apparent horizon -0.266° (solar semi-diameter; atmospheric refraction is already in AltAz!)
+    sun_horizon = -0.266
+    for idx, t_str in enumerate(time_strs):
+        s_alt = float(sun_alts[idx])
+        m_alt = float(moon_alts[idx])
 
         if s_alt <= -12.0:
             if nautical_dark_start is None:
@@ -290,16 +331,16 @@ def _compute_night_ephemeris_cached(lat_r: float, lon_r: float, obs_date_iso: st
             if dark_start is None:
                 dark_start = t_str
             last_dark_local = t_str
-            if m_alt <= 0.0 or step_illum <= 10:
+            if m_alt <= 0.0 or moon_illum_pct <= 10:
                 moonless_dark_samples += 1
 
         if prev_sun_alt is not None:
-            if prev_sun_alt > -0.833 and s_alt <= -0.833 and sunset_local is None:
+            if prev_sun_alt > sun_horizon and s_alt <= sun_horizon and sunset_local is None:
                 sunset_local = t_str
             elif (
-                prev_sun_alt <= -0.833
-                and s_alt > -0.833
-                and (sunset_local is not None or mins > 0)
+                prev_sun_alt <= sun_horizon
+                and s_alt > sun_horizon
+                and (sunset_local is not None or idx > 0)
                 and sunrise_local is None
             ):
                 sunrise_local = t_str
@@ -329,17 +370,18 @@ def _compute_night_ephemeris_cached(lat_r: float, lon_r: float, obs_date_iso: st
         prev_sun_alt = s_alt
         prev_moon_alt = m_alt
 
-    # Handle polar winter nights where the Sun stays below -12°/-18° past the end of the sweep
     if nautical_dark_start is not None and nautical_dark_end is None:
         nautical_dark_end = last_nautical_local
     if dark_start is not None and dark_end is None:
         dark_end = last_dark_local
 
-    mid_local = datetime(d.year, d.month, d.day, 23, 30)
-    mid_utc = _local_to_utc_naive(mid_local, tz_obj, tz_offset_hours)
-    moon_ra_deg, moon_dec_deg, moon_illum_pct, moon_phase_name = _moon_radec_phase_and_label(
-        _julian_date(mid_utc)
-    )
+    # Sample every 30 min across dark slots (Sun <= -12°) for bright planet visibility
+    dark_30m_indices = [i for i in range(0, len(time_strs), 6) if float(sun_alts[i]) <= -12.0]
+    visible_planets: list[dict] = []
+    if dark_30m_indices:
+        planet_times = times[dark_30m_indices]
+        planet_strs = [time_strs[i] for i in dark_30m_indices]
+        visible_planets = _compute_visible_planets(location, planet_times, planet_strs)
 
     has_true_darkness = dark_start is not None and dark_end is not None and min_sun_alt <= -18.0
     dark_hours = round((dark_samples * 5) / 60.0, 1)
@@ -352,7 +394,7 @@ def _compute_night_ephemeris_cached(lat_r: float, lon_r: float, obs_date_iso: st
         obs_win_start: str | None = nautical_dark_start or dark_start
         obs_win_end: str | None = nautical_dark_end or dark_end
         twilight_note = f"Astronomical darkness from {dark_start} to {dark_end} ({tz_label})."
-    elif min_sun_alt > -0.833:
+    elif min_sun_alt > sun_horizon:
         twilight_regime = "midnight_sun"
         astro_start = None
         astro_end = None
@@ -383,7 +425,6 @@ def _compute_night_ephemeris_cached(lat_r: float, lon_r: float, obs_date_iso: st
             "no dark sky window for deep-sky observation."
         )
     else:
-        # -18.0 < min_sun_alt <= -12.0 (e.g. Paris in June): astronomical twilight persists
         twilight_regime = "astronomical_twilight"
         astro_start = nautical_dark_start
         astro_end = nautical_dark_end
@@ -426,12 +467,13 @@ def _compute_night_ephemeris_cached(lat_r: float, lon_r: float, obs_date_iso: st
         "moon_dec_deg": round(moon_dec_deg, 2),
         "moon_set_local": moon_set,
         "moon_rise_local": moon_rise,
+        "visible_planets": visible_planets,
         "summary": twilight_note,
     }
 
 
 def compute_night_ephemeris(lat: float, lon: float, obs_date_str: str) -> dict:
-    """Compute astronomical darkness window and Moon conditions for the night starting on `obs_date_str`."""
+    """Compute topocentric astronomical darkness window, Moon conditions, and visible planets."""
     cached = _compute_night_ephemeris_cached(
         round(float(lat), 3),
         round(float(lon), 3),
@@ -445,7 +487,7 @@ compute_night_ephemeris.cache_clear = _compute_night_ephemeris_cached.cache_clea
 
 
 def night(lat: float, lon: float, obs_date: str, days: int = 1) -> dict:
-    """Calculate astronomical darkness start/end times and Moon phase/rise/set for one or more consecutive nights."""
+    """Calculate astronomical darkness start/end times, Moon phase/rise/set, and planets over 1–14 nights."""
     span = max(1, min(int(days or 1), 14))
     start_d = date.fromisoformat(obs_date.strip()[:10])
     if span == 1:
@@ -474,27 +516,43 @@ def visibility(
     obs_date: str,
     focal_length_mm: float | None = None,
 ) -> dict:
-    """Compute altitude, direction, airmass & lunar separation every 30 min across the real dark night window."""
+    """Compute topocentric altitude, azimuth, Pickering airmass, and lunar separation every 30 min.
+
+    Supports both deep-sky catalog objects (Messier/Caldwell/NGC/IC) and Solar System planets
+    (`Mercury`, `Venus`, `Mars`, `Jupiter`, `Saturn`, `Uranus`, `Neptune`).
+    """
+    _ = focal_length_mm  # Preserved for backward-compatible tool schema callers
     d = date.fromisoformat(obs_date.strip()[:10])
     night_info = compute_night_ephemeris(lat, lon, obs_date)
     tz_offset, _, _, tz_obj = _resolve_timezone_details(lat, lon, d)
+    location = EarthLocation(lat=lat * u.deg, lon=lon * u.deg, height=0 * u.m)
 
-    lat_rad = math.radians(lat)
-    sin_lat = math.sin(lat_rad)
-    cos_lat = math.cos(lat_rad)
-
-    # Sample 30-min slots across the entire potential night (16:30 to 07:30 local), filtered on Sun <= -12.0°
+    # Sample 30-min slots across 16:30..07:30 local, filtered on Sun <= -12.0°
     base_local = datetime(d.year, d.month, d.day, 16, 30)
-    precomputed_slots: list[tuple[str, float]] = []
-    for i in range(31):
-        t_loc = base_local + timedelta(minutes=30 * i)
-        t_utc = _local_to_utc_naive(t_loc, tz_obj, tz_offset)
-        jd = _julian_date(t_utc)
-        lst_deg = (_gmst_degrees(jd, t_utc) + lon) % 360.0
-        s_ra, s_dec = _sun_radec(jd)
-        s_alt, _, _ = _altaz_from_lst(s_ra, s_dec, lst_deg, sin_lat, cos_lat)
-        if s_alt <= -12.0:
-            precomputed_slots.append((t_loc.strftime("%H:%M"), lst_deg))
+    cand_local = [base_local + timedelta(minutes=30 * i) for i in range(31)]
+    cand_utc = [_local_to_utc_naive(dt, tz_obj, tz_offset).replace(tzinfo=UTC) for dt in cand_local]
+    cand_times = Time(cand_utc)
+    cand_frame = AltAz(
+        obstime=cand_times, location=location, pressure=1013.25 * u.hPa, temperature=10 * u.deg_C
+    )
+    sun_alts = np.asarray(
+        get_body("sun", cand_times, location).transform_to(cand_frame).alt.deg, dtype=float
+    )
+
+    dark_indices = [i for i, alt in enumerate(sun_alts) if float(alt) <= -12.0]
+    dark_time_strs = [cand_local[i].strftime("%H:%M") for i in dark_indices]
+    dark_times = cand_times[dark_indices] if dark_indices else None
+    dark_frame = (
+        AltAz(
+            obstime=dark_times,
+            location=location,
+            pressure=1013.25 * u.hPa,
+            temperature=10 * u.deg_C,
+        )
+        if dark_times is not None
+        else None
+    )
+    moon_dark = get_body("moon", dark_times, location) if dark_times is not None else None
 
     moon_ra_deg = float(night_info["moon_ra_deg"])
     moon_dec_deg = float(night_info["moon_dec_deg"])
@@ -503,12 +561,75 @@ def visibility(
     unique_raw_ids = list(dict.fromkeys(object_ids))
 
     for raw_id in unique_raw_ids:
+        planet_key = _PLANET_ALIASES.get(raw_id.strip().lower())
+        if planet_key is not None:
+            pmeta = SOLAR_SYSTEM_PLANETS[planet_key]
+            doc_id = pmeta["doc_id"]
+            if doc_id in objects_report:
+                continue
+            if dark_times is None or dark_frame is None or moon_dark is None:
+                objects_report[doc_id] = {
+                    "found": True,
+                    "doc_id": doc_id,
+                    "title": pmeta["title"],
+                    "object_type": "planet",
+                    "constellation": None,
+                    "magnitude": None,
+                    "size_major_arcmin": None,
+                    "narrowband_friendly": False,
+                    "observable": False,
+                    "max_altitude_deg": -90.0,
+                    "moon_separation_deg": None,
+                    "best_slot": None,
+                    "slots": [],
+                    "reason": night_info["twilight_note"],
+                }
+                continue
+            body = get_body(planet_key, dark_times, location)
+            altaz = body.transform_to(dark_frame)
+            alts = np.asarray(altaz.alt.deg, dtype=float)
+            azs = np.asarray(altaz.az.deg, dtype=float)
+            seps = np.asarray(body.separation(moon_dark).deg, dtype=float)
+            samples: list[dict] = []
+            best_slot: dict | None = None
+            for idx, time_str in enumerate(dark_time_strs):
+                alt_v = round(float(alts[idx]), 1)
+                az_v = round(float(azs[idx]) % 360.0, 1)
+                slot_entry = {
+                    "time": time_str,
+                    "altitude_deg": alt_v,
+                    "azimuth_deg": az_v,
+                    "direction": _compass_from_az(az_v),
+                    "airmass": compute_pickering_airmass(alt_v),
+                }
+                samples.append(slot_entry)
+                if best_slot is None or alt_v > best_slot["altitude_deg"]:
+                    best_slot = slot_entry
+            best_idx = int(np.argmax(alts))
+            max_alt = best_slot["altitude_deg"] if best_slot else -90.0
+            objects_report[doc_id] = {
+                "found": True,
+                "doc_id": doc_id,
+                "title": pmeta["title"],
+                "object_type": "planet",
+                "constellation": None,
+                "magnitude": None,
+                "size_major_arcmin": None,
+                "narrowband_friendly": False,
+                "observable": max_alt >= settings.min_observable_altitude_deg,
+                "max_altitude_deg": max_alt,
+                "moon_separation_deg": round(float(seps[best_idx]), 1),
+                "best_slot": best_slot,
+                "slots": samples,
+            }
+            continue
+
         rec = resolve_object_record(raw_id)
         if rec is None:
             objects_report[raw_id] = {
                 "found": False,
                 "observable": False,
-                "reason": f"Object '{raw_id}' not found in corpus.",
+                "reason": f"Object '{raw_id}' not found in catalog.",
             }
             continue
 
@@ -527,11 +648,11 @@ def visibility(
             }
             continue
 
-        moon_sep = round(
-            angular_separation_deg(float(ra_deg), float(dec_deg), moon_ra_deg, moon_dec_deg), 1
-        )
+        ra_f = float(ra_deg)
+        dec_f = float(dec_deg)
+        moon_sep = round(angular_separation_deg(ra_f, dec_f, moon_ra_deg, moon_dec_deg), 1)
 
-        if not precomputed_slots:
+        if dark_times is None or dark_frame is None or moon_dark is None:
             objects_report[doc_id] = {
                 "found": True,
                 "doc_id": doc_id,
@@ -550,22 +671,32 @@ def visibility(
             }
             continue
 
-        samples: list[dict] = []
-        best_slot: dict | None = None
-        ra_f = float(ra_deg)
-        dec_f = float(dec_deg)
-        for time_str, lst_deg in precomputed_slots:
-            alt, az, compass = _altaz_from_lst(ra_f, dec_f, lst_deg, sin_lat, cos_lat)
-            airmass = round(1.0 / math.sin(math.radians(max(5.0, alt))), 2) if alt > 5.0 else None
+        target_coord = SkyCoord(ra=ra_f * u.deg, dec=dec_f * u.deg, frame="icrs")
+        altaz = target_coord.transform_to(dark_frame)
+        alts = np.asarray(altaz.alt.deg, dtype=float)
+        azs = np.asarray(altaz.az.deg, dtype=float)
+        best_idx = int(np.argmax(alts))
+        # Exact Moon separation at the target's peak altitude timestamp
+        m_peak = moon_dark[best_idx]
+        peak_moon_sep = round(
+            angular_separation_deg(ra_f, dec_f, float(m_peak.ra.deg), float(m_peak.dec.deg)),
+            1,
+        )
+
+        samples = []
+        best_slot = None
+        for idx, time_str in enumerate(dark_time_strs):
+            alt_v = round(float(alts[idx]), 1)
+            az_v = round(float(azs[idx]) % 360.0, 1)
             slot_entry = {
                 "time": time_str,
-                "altitude_deg": alt,
-                "azimuth_deg": az,
-                "direction": compass,
-                "airmass": airmass,
+                "altitude_deg": alt_v,
+                "azimuth_deg": az_v,
+                "direction": _compass_from_az(az_v),
+                "airmass": compute_pickering_airmass(alt_v),
             }
             samples.append(slot_entry)
-            if best_slot is None or alt > best_slot["altitude_deg"]:
+            if best_slot is None or alt_v > best_slot["altitude_deg"]:
                 best_slot = slot_entry
 
         max_alt = best_slot["altitude_deg"] if best_slot else -90.0
@@ -581,7 +712,7 @@ def visibility(
             "narrowband_friendly": meta.get("narrowband_friendly", False),
             "observable": observable,
             "max_altitude_deg": max_alt,
-            "moon_separation_deg": moon_sep,
+            "moon_separation_deg": peak_moon_sep,
             "best_slot": best_slot,
             "slots": samples,
         }
@@ -606,6 +737,7 @@ def visibility(
             "moon_dec_deg": moon_dec_deg,
             "moon_set_local": night_info["moon_set_local"],
             "moon_rise_local": night_info["moon_rise_local"],
+            "visible_planets": night_info.get("visible_planets", []),
         },
         "objects": objects_report,
     }

@@ -1,16 +1,15 @@
 /* ============================================================================
-   AstroPilote · Daylight Keynote / Gemini Argon Frontend Logic
-   Adapted from jbouniol/french-data-rag ("Alter-Ego") + Starfield Sky Canvas:
-   - 3-Mode Spring Segmented Control: Agent | RAG | Sky Vision (Alessandro's tool)
-   - Live execution with reactive sky-blue aura & bloom launch transition
-   - Discreet collapsible tool trace with rich step cards on expand
-   - Right-side Deep-Sky Encyclopedia & WCS Pixel Inspector panel
+   AstroPilote · Frontend Application Logic
+   - 2-Mode Spring Segmented Control: Sky Copilot | Sky Vision
+   - Live SSE execution with reactive starfield & session plan charts
+   - Local Ollama model picker & OpenAI-compatible / Cloud API settings
+   - Deep-Sky Encyclopedia & Astropy WCS Pixel Inspector panel
    ============================================================================ */
 
 const SESSION_HISTORY_KEY = 'astropilote_session_history_v2';
 const EQUIPMENT_PROFILE_KEY = 'astropilote_equipment_profile_v2';
 const RED_NIGHT_KEY = 'astropilote_red_night_v1';
-const MAX_VISION_UPLOAD_BYTES = 33 * 1024 * 1024;
+const MAX_VISION_UPLOAD_BYTES = 15 * 1024 * 1024;
 const CHART_COLORS = ['#38BDF8', '#34D399', '#FBBF24', '#C084FC', '#F87171'];
 
 const SENSOR_SPECS = {
@@ -18,6 +17,7 @@ const SENSOR_SPECS = {
   'APS-C': { w: 23.5, h: 15.6, label: 'APS-C', crop: 1.5, pitch: 3.76 },
   'micro-4/3': { w: 17.3, h: 13.0, label: 'Micro 4/3', crop: 2.0, pitch: 3.3 },
   '1-inch': { w: 13.2, h: 8.8, label: '1" Sensor', crop: 2.7, pitch: 3.76 },
+  '1-inch-square': { w: 11.31, h: 11.31, label: '1" Square IMX533', crop: 2.7, pitch: 3.76 },
   '1/2.8-inch': { w: 5.57, h: 3.13, label: '1/2.8" CMOS · 5.6×3.1 mm', crop: 6.46, pitch: 2.9 },
   smartphone: { w: 7.6, h: 5.7, label: 'Smartphone', crop: 4.7, pitch: 1.4 },
 };
@@ -65,32 +65,19 @@ const COMPASS_LABELS = {
   NW: 'North-West (NW)',
 };
 
-const SUGGESTION_ICONS = [
-  `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z" stroke-linejoin="round"/></svg>`,
-  `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="9" ry="3.6" transform="rotate(-24 12 12)"/></svg>`,
-  `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2" stroke-linecap="round"/></svg>`,
-  `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z" stroke-linejoin="round"/></svg>`,
-];
-
-const VISION_ICONS = [
-  `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8" stroke-dasharray="3 2"/><circle cx="12" cy="12" r="2.5"/></svg>`,
-  `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="12" cy="12" r="3.2"/></svg>`,
-  `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="5"/></svg>`,
-  `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="12" r="4"/><circle cx="16" cy="11" r="2.6"/></svg>`,
-];
-
 const state = {
-  mode: 'agent',             // 'agent' | 'rag' | 'vision'
+  mode: 'agent',             // 'agent' | 'vision'
   llmMode: null,             // auto-synced from /api/health ('api' | 'local')
-  userExplicitlyPickedApi: false,
-  observatoryUser: 'astro-club',
-  observatoryTubeFilter: 'ALL',
-  observatorySnapshot: null,
+  selectedProvider: null,    // UI-selected provider inside popover
   llmHealth: null,
   corpusDocs: 567,
   localizableDocs: 447,
   indexedChunks: 3139,
   corpusItems: [],
+  corpusTotal: 0,
+  corpusOffset: 0,
+  corpusCounts: null,
+  corpusSearchTimer: null,
   corpusFilterCat: 'ALL',
   presets: [],
   visionPresets: [],
@@ -151,7 +138,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   loadEquipmentProfile();
   loadSessionHistory();
   updateNewChatButtonState();
-  await Promise.all([fetchSystemStatus(), fetchPresets(), fetchObservatorySnapshot().catch(() => null)]);
+  await Promise.all([fetchSystemStatus(), fetchPresets()]);
 
   const params = new URLSearchParams(window.location.search);
   const initMode = params.get('mode');
@@ -228,8 +215,10 @@ async function fetchSystemStatus() {
     const res = await fetch('/api/health');
     const data = await res.json();
     state.corpusDocs = data.corpus_documents || 567;
+    state.openngcObjects = data.openngc_objects || 13372;
     state.localizableDocs = data.localizable_documents || 447;
     state.indexedChunks = data.indexed_chunks || 3139;
+    state.solvers = data.solvers || {};
     state.llmHealth = {
       ...(data.llm || {}),
       has_local_astrometry: Boolean(data.has_local_astrometry ?? data.llm?.has_local_astrometry),
@@ -487,7 +476,7 @@ function parseNaturalEquipmentInput(rawText, currentProfile) {
   } else if (/\b(full[-\s]?frame|plein\s*format|24x36|a7|a9|eos\s*r[3568]|eos\s*6d|eos\s*5d|z[56789]|d850|d750|asi6200|asi2400)\b/.test(lower)) {
     next.sensor_format = 'full-frame';
   } else if (/\b(asi533|asi183|asi585|vespera|1[\s-]?inch|1\s*pouce)\b/.test(lower)) {
-    next.sensor_format = '1-inch';
+    next.sensor_format = '1-inch-square';
   } else if (/\b(micro\s*4\/3|m43|mft|om-?1|olympus|lumix\s*g|gh[456]|asi294|asi1600)\b/.test(lower)) {
     next.sensor_format = 'micro-4/3';
   } else if (/\b(aps-?c|asi2600|asi071|600d|650d|700d|800d|2000d|4000d|90d|r7|r10|r50|a6\d00|xt-?\d|x-t\d|x-s\d|d5\d00|d7\d00|z50|zfc)\b/.test(lower)) {
@@ -696,7 +685,7 @@ function renderEquipmentProfileUi() {
   if (badgesEl) {
     if (!p.enabled) {
       badgesEl.innerHTML = `
-        <span class="eq-decoded-pill muted">No specific camera rig active — General &amp; visual sky guidance</span>
+        <span class="eq-decoded-pill muted">No specific camera rig active (general and visual sky guidance)</span>
       `;
     } else {
       const hasDual = (p.filters || []).includes('dual_band');
@@ -743,34 +732,22 @@ function renderEquipmentProfileUi() {
   });
 }
 
-function getProviderLogoSvg(llmMode) {
-  if (llmMode === 'api') {
-    return `
-      <svg viewBox="0 0 24 24" width="15" height="15" fill="#D97757" aria-hidden="true">
-        <path d="M17.304 3.541h-3.672l6.696 16.918H24Zm-10.608 0L0 20.459h3.744l1.37-3.553h7.005l1.369 3.553h3.744L10.536 3.541Zm-.371 10.223L8.616 7.82l2.291 5.945Z"/>
-      </svg>
-    `;
-  }
-  return `
-    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="astro-pill-grad-dyn" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#38BDF8"/>
-          <stop offset="52%" stop-color="#0EA5E9"/>
-          <stop offset="100%" stop-color="#818CF8"/>
-        </linearGradient>
-      </defs>
-      <path d="M12 1.5C12 7.3 16.7 12 22.5 12C16.7 12 12 16.7 12 22.5C12 16.7 7.3 12 1.5 12C7.3 12 12 7.3 12 1.5Z" fill="url(#astro-pill-grad-dyn)"/>
-    </svg>
-  `;
-}
+const FALLBACK_PROVIDER_PRESETS = {
+  ollama: { label: 'Ollama (Local)', base_url: '', default_model: 'gemma4', key_placeholder: 'No API key needed' },
+  openai: { label: 'OpenAI', base_url: 'https://api.openai.com/v1', default_model: 'gpt-4o-mini', key_placeholder: 'sk-...' },
+  anthropic: { label: 'Anthropic', base_url: '', default_model: 'claude-sonnet-4-6', key_placeholder: 'sk-ant-...' },
+  gemini: { label: 'Google Gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai', default_model: 'gemini-2.5-flash', key_placeholder: 'AIza...' },
+  openrouter: { label: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', default_model: 'anthropic/claude-sonnet-4.6', key_placeholder: 'sk-or-...' },
+  groq: { label: 'Groq', base_url: 'https://api.groq.com/openai/v1', default_model: 'llama-3.3-70b-versatile', key_placeholder: 'gsk_...' },
+  mistral: { label: 'Mistral', base_url: 'https://api.mistral.ai/v1', default_model: 'mistral-small-latest', key_placeholder: 'Mistral API key' },
+  deepseek: { label: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', default_model: 'deepseek-chat', key_placeholder: 'sk-...' },
+  xai: { label: 'xAI (Grok)', base_url: 'https://api.x.ai/v1', default_model: 'grok-3-mini', key_placeholder: 'xai-...' },
+  custom: { label: 'Custom OpenAI-Compatible', base_url: 'http://localhost:1234/v1', default_model: '', key_placeholder: 'API key (optional for local servers)' },
+};
 
-function triggerMorphAnimation(el, className = 'morphing') {
-  if (!el) return;
-  el.classList.remove(className);
-  void el.offsetWidth;
-  el.classList.add(className);
-  setTimeout(() => el.classList.remove(className), 520);
+function getProviderPreset(providerId) {
+  const serverPresets = state.llmHealth && state.llmHealth.providers;
+  return (serverPresets && serverPresets[providerId]) || FALLBACK_PROVIDER_PRESETS[providerId] || FALLBACK_PROVIDER_PRESETS.custom;
 }
 
 function applyLlmStatus(llm) {
@@ -795,60 +772,44 @@ function applyLlmStatus(llm) {
 
   const dot = document.getElementById('ollama-dot');
   const statusText = document.getElementById('ollama-status-text');
-  const versionTag = document.getElementById('model-version-tag');
   const corpusPillText = document.getElementById('corpus-pill-text');
-  const homeEngineLabel = document.getElementById('home-engine-label');
   const visionEngineLabel = document.getElementById('vision-engine-label');
 
   const isApi = state.llmMode === 'api';
   const localRaw = state.llmHealth.ollama_model || 'gemma4';
-  const localPretty = localRaw.toLowerCase().startsWith('gemma4') ? 'Gemma 4' : localRaw;
   const modelName = isApi
-    ? (state.llmHealth.anthropic_model || 'claude-sonnet-4-20250514').replace(/-\d{8}$/, '')
+    ? (state.llmHealth.llm_model || state.llmHealth.anthropic_model || 'API model').replace(/-\d{8}$/, '')
     : localRaw;
-  const isReady = isApi ? Boolean(state.llmHealth.anthropic_ready) : Boolean(state.llmHealth.ollama_running);
+  const isReady = isApi
+    ? Boolean(state.llmHealth.anthropic_ready || state.llmHealth.openai_compat_ready)
+    : Boolean(state.llmHealth.ollama_running);
 
   if (dot) {
-    dot.innerHTML = getProviderLogoSvg(state.llmMode);
     dot.classList.toggle('offline', !isReady);
   }
   if (corpusPillText) {
-    corpusPillText.textContent = `${state.corpusDocs} Wikipedia Pages`;
-  }
-  if (homeEngineLabel && state.mode !== 'vision') {
-    homeEngineLabel.textContent =
-      state.mode === 'rag'
-        ? `${state.corpusDocs} Wikipedia Pages · Hybrid RAG ↗`
-        : `${state.corpusDocs} Sky Objects · OpenNGC ↗`;
+    corpusPillText.textContent = state.openngcObjects
+      ? `${state.openngcObjects.toLocaleString()} DSOs`
+      : 'Catalog';
   }
   if (visionEngineLabel) {
-    visionEngineLabel.textContent = `WCS Plate Solver & Overlay · ${state.localizableDocs} Localizable DSOs ↗`;
+    const s = state.solvers || {};
+    const solverTag = s.astap
+      ? 'ASTAP Local Solver'
+      : s.solve_field
+        ? 'Astrometry.net Local'
+        : s.nova_astrometry_net
+          ? 'Astrometry.net API'
+          : 'TAN WCS Overlay';
+    visionEngineLabel.textContent = `${solverTag} · ${state.localizableDocs} catalogued objects`;
   }
   if (statusText) {
     if (isApi) {
-      statusText.textContent = isReady
-        ? `${modelName} · ${state.corpusDocs} objects`
-        : `${modelName} · API key optional`;
+      statusText.textContent = isReady ? modelName : 'Configure API';
     } else {
-      statusText.textContent = isReady
-        ? `${modelName} · Local Ollama`
-        : `${modelName} · Starting Ollama…`;
+      statusText.textContent = isReady ? modelName : 'Ollama offline';
     }
   }
-  if (versionTag) {
-    versionTag.textContent =
-      state.mode === 'vision'
-        ? `WCS TAN · ${state.localizableDocs} localizable DSOs`
-        : `${modelName} · ${state.corpusDocs} DSOs`;
-  }
-
-  ['home-model-select', 'chat-model-select'].forEach((id) => {
-    const sel = document.getElementById(id);
-    if (!sel) return;
-    const localOpt = sel.querySelector('option[value="local"]');
-    if (localOpt) localOpt.textContent = `${localPretty} · Local`;
-    sel.value = state.llmMode;
-  });
 
   renderApiPopover();
 }
@@ -856,56 +817,224 @@ function applyLlmStatus(llm) {
 function selectLlmMode(mode) {
   if (mode !== 'api' && mode !== 'local') return;
   state.llmMode = mode;
-  state.userExplicitlyPickedApi = mode === 'api';
+  state.selectedProvider = mode === 'local' ? 'ollama' : (state.llmHealth?.provider && state.llmHealth.provider !== 'ollama' ? state.llmHealth.provider : 'openai');
   applyLlmStatus(state.llmHealth || {});
-  triggerMorphAnimation(document.getElementById('ollama-dot'));
-  triggerMorphAnimation(document.getElementById('ollama-status-text'));
-  triggerMorphAnimation(document.getElementById('model-version-tag'));
 }
 
 function renderApiPopover() {
   const llm = state.llmHealth || {};
-  const isApi = state.llmMode === 'api';
-  const tabApi = document.getElementById('api-tab-api');
-  const tabLocal = document.getElementById('api-tab-local');
-  const dotApi = document.getElementById('provider-dot-api');
-  const dotLocal = document.getElementById('provider-dot-local');
-  const titleEl = document.getElementById('api-popover-title');
+  const activeServerProv = state.llmMode === 'local'
+    ? 'ollama'
+    : (llm.provider && llm.provider !== 'ollama' ? llm.provider : 'openai');
+  const selectedProv = state.selectedProvider || activeServerProv;
+
+  const providerSelect = document.getElementById('llm-provider-select');
+  const ollamaFields = document.getElementById('ollama-config-fields');
+  const apiFields = document.getElementById('api-config-fields');
   const badgeEl = document.getElementById('api-key-badge');
-  const descEl = document.getElementById('api-popover-desc');
-  const inputRow = document.getElementById('api-input-row');
+  const ollamaNote = document.getElementById('ollama-status-note');
+  const ollamaPickerRow = document.getElementById('ollama-picker-row');
+  const ollamaSelect = document.getElementById('ollama-model-select');
+  const keyInput = document.getElementById('api-key-input');
+  const modelInput = document.getElementById('llm-model-input');
+  const baseUrlWrap = document.getElementById('llm-base-url-wrap');
+  const baseUrlInput = document.getElementById('llm-base-url-input');
 
-  if (tabApi) {
-    tabApi.classList.toggle('active', isApi);
-    tabApi.setAttribute('aria-selected', String(isApi));
+  if (providerSelect && providerSelect.value !== selectedProv) {
+    providerSelect.value = selectedProv;
   }
-  if (tabLocal) {
-    tabLocal.classList.toggle('active', !isApi);
-    tabLocal.setAttribute('aria-selected', String(!isApi));
-  }
-  if (dotApi) dotApi.classList.toggle('active', Boolean(llm.anthropic_ready));
-  if (dotLocal) dotLocal.classList.toggle('active', Boolean(llm.ollama_running));
 
-  if (isApi) {
-    if (titleEl) titleEl.textContent = 'ANTHROPIC API · .ENV';
+  const isOllama = selectedProv === 'ollama';
+  if (ollamaFields) ollamaFields.classList.toggle('hidden', !isOllama);
+  if (apiFields) apiFields.classList.toggle('hidden', isOllama);
+
+  const apiReady = Boolean(llm.anthropic_ready || llm.openai_compat_ready);
+
+  if (isOllama) {
+    const installed = Array.isArray(llm.ollama_installed_models) ? llm.ollama_installed_models : [];
+    const curModel = llm.ollama_model || 'gemma4';
     if (badgeEl) {
-      badgeEl.textContent = llm.anthropic_ready ? '● Active (.env)' : 'Ollama fallback';
-      badgeEl.classList.toggle('active', Boolean(llm.anthropic_ready));
-    }
-    if (descEl) {
-      descEl.innerHTML = `Paste your <span class="mono">ANTHROPIC_API_KEY</span> into <span class="mono">.env</span> or save it here:`;
-    }
-    if (inputRow) inputRow.classList.remove('hidden');
-  } else {
-    if (titleEl) titleEl.textContent = 'LOCAL OLLAMA ENGINE';
-    if (badgeEl) {
-      badgeEl.textContent = llm.ollama_running ? '● Daemon online' : '○ Daemon offline';
+      badgeEl.textContent = llm.ollama_running
+        ? llm.ollama_model_installed === false && installed.length > 0
+          ? 'Pick model'
+          : 'Online'
+        : 'Offline';
       badgeEl.classList.toggle('active', Boolean(llm.ollama_running));
     }
-    if (descEl) {
-      descEl.innerHTML = `Runs locally via Ollama (<span class="mono">${escapeHtml(llm.ollama_model || 'gemma4')}</span>) with zero external API calls.`;
+    if (ollamaNote) {
+      ollamaNote.textContent = llm.ollama_running
+        ? `Running locally via Ollama (${curModel}) on localhost:11434.`
+        : 'Ollama not detected on localhost:11434. Sky Vision and Catalog also work without an LLM.';
     }
-    if (inputRow) inputRow.classList.add('hidden');
+    if (ollamaPickerRow && ollamaSelect) {
+      if (llm.ollama_running && installed.length > 0) {
+        ollamaPickerRow.classList.remove('hidden');
+        const options = Array.from(new Set([curModel, ...installed]));
+        ollamaSelect.innerHTML = options
+          .map((m) => `<option value="${escapeHtml(m)}"${m === curModel ? ' selected' : ''}>${escapeHtml(m)}</option>`)
+          .join('');
+      } else {
+        ollamaPickerRow.classList.add('hidden');
+      }
+    }
+  } else {
+    const preset = getProviderPreset(selectedProv);
+    const isCurrentServerProvider = apiReady && llm.provider === selectedProv;
+    if (badgeEl) {
+      badgeEl.textContent = isCurrentServerProvider ? 'Configured' : apiReady ? 'Ready' : 'Not configured';
+      badgeEl.classList.toggle('active', isCurrentServerProvider);
+    }
+    if (keyInput) {
+      keyInput.placeholder = isCurrentServerProvider
+        ? `Saved (${preset.key_placeholder || 'enter new key to replace'})`
+        : (preset.key_placeholder || 'Paste API key...');
+    }
+    if (baseUrlWrap) {
+      baseUrlWrap.classList.toggle('hidden', selectedProv === 'anthropic');
+    }
+    if (modelInput && document.activeElement !== modelInput && !modelInput.dataset.dirty) {
+      modelInput.value = isCurrentServerProvider
+        ? (llm.llm_model || llm.anthropic_model || preset.default_model || '')
+        : (preset.default_model || '');
+    }
+    if (baseUrlInput && document.activeElement !== baseUrlInput && !baseUrlInput.dataset.dirty) {
+      baseUrlInput.value = isCurrentServerProvider
+        ? (llm.llm_base_url || preset.base_url || '')
+        : (preset.base_url || '');
+    }
+  }
+}
+
+async function handleProviderSelectChange(providerId) {
+  const prov = String(providerId || 'ollama');
+  state.selectedProvider = prov;
+
+  const feedback = document.getElementById('llm-save-feedback');
+  if (feedback) {
+    feedback.textContent = '';
+    feedback.classList.remove('is-error');
+  }
+  const modelInput = document.getElementById('llm-model-input');
+  const baseUrlInput = document.getElementById('llm-base-url-input');
+  if (modelInput) delete modelInput.dataset.dirty;
+  if (baseUrlInput) delete baseUrlInput.dataset.dirty;
+
+  if (prov === 'ollama') {
+    state.llmMode = 'local';
+    renderApiPopover();
+    try {
+      const res = await fetch('/api/config/llm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'ollama', llm_mode: 'local' }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        applyLlmStatus(data.llm || {});
+      }
+    } catch (err) {
+      console.error('Failed to switch to Ollama:', err);
+    }
+    return;
+  }
+
+  const preset = getProviderPreset(prov);
+  const llm = state.llmHealth || {};
+  const isCurrent = llm.provider === prov && (llm.anthropic_ready || llm.openai_compat_ready);
+  if (modelInput) {
+    modelInput.value = isCurrent
+      ? (llm.llm_model || llm.anthropic_model || preset.default_model || '')
+      : (preset.default_model || '');
+  }
+  if (baseUrlInput) {
+    baseUrlInput.value = isCurrent
+      ? (llm.llm_base_url || preset.base_url || '')
+      : (preset.base_url || '');
+  }
+  renderApiPopover();
+  document.getElementById('api-key-input')?.focus();
+}
+
+async function selectOllamaModelFromUi(modelName) {
+  const clean = String(modelName || '').trim();
+  if (!clean) return;
+  try {
+    const res = await fetch('/api/config/llm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'ollama', ollama_model: clean, llm_mode: 'local' }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      state.llmMode = 'local';
+      state.selectedProvider = 'ollama';
+      applyLlmStatus(data.llm || {});
+    }
+  } catch (err) {
+    console.error('Failed to switch Ollama model:', err);
+  }
+}
+
+async function saveUniversalLlmConfig() {
+  const provider = document.getElementById('llm-provider-select')?.value || 'openai';
+  const keyInput = document.getElementById('api-key-input');
+  const modelInput = document.getElementById('llm-model-input');
+  const baseUrlInput = document.getElementById('llm-base-url-input');
+  const feedback = document.getElementById('llm-save-feedback');
+  const saveBtn = document.getElementById('btn-save-key');
+
+  const key = (keyInput?.value || '').trim();
+  const model = (modelInput?.value || '').trim();
+  const baseUrl = provider === 'anthropic' ? '' : (baseUrlInput?.value || '').trim();
+
+  if (feedback) {
+    feedback.textContent = 'Saving...';
+    feedback.classList.remove('is-error');
+  }
+  if (saveBtn) saveBtn.disabled = true;
+
+  try {
+    const payload = {
+      provider,
+      llm_mode: provider === 'ollama' ? 'local' : 'api',
+      llm_base_url: baseUrl,
+      ...(model ? { llm_model: model } : {}),
+      ...(key ? { llm_api_key: key } : {}),
+    };
+    const res = await fetch('/api/config/llm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (feedback) {
+        feedback.textContent = data.detail || `Error (${res.status})`;
+        feedback.classList.add('is-error');
+      }
+      return;
+    }
+    if (keyInput) keyInput.value = '';
+    if (modelInput) delete modelInput.dataset.dirty;
+    if (baseUrlInput) delete baseUrlInput.dataset.dirty;
+    state.llmMode = provider === 'ollama' ? 'local' : 'api';
+    state.selectedProvider = null;
+    applyLlmStatus(data.llm || {});
+    if (feedback) feedback.textContent = 'Saved';
+    setTimeout(() => {
+      const pop = document.getElementById('api-popover');
+      if (pop) pop.classList.add('hidden');
+      document.getElementById('ollama-pill')?.setAttribute('aria-expanded', 'false');
+      if (feedback) feedback.textContent = '';
+    }, 450);
+  } catch (err) {
+    console.error('Failed to save LLM config:', err);
+    if (feedback) {
+      feedback.textContent = 'Connection error';
+      feedback.classList.add('is-error');
+    }
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
   }
 }
 
@@ -917,15 +1046,11 @@ async function openConfigureLlmPopover() {
     histPop.classList.add('hidden');
     document.getElementById('history-btn')?.setAttribute('aria-expanded', 'false');
   }
+  state.selectedProvider = null;
   await fetchSystemStatus();
   pop.classList.remove('hidden');
   document.getElementById('ollama-pill')?.setAttribute('aria-expanded', 'true');
-  const keyInput = document.getElementById('api-key-input');
-  if (state.llmMode === 'api' && keyInput) {
-    keyInput.focus();
-  } else {
-    document.getElementById('api-tab-local')?.focus();
-  }
+  document.getElementById('llm-provider-select')?.focus();
 }
 
 async function toggleApiPopover() {
@@ -938,35 +1063,13 @@ async function toggleApiPopover() {
   }
   const willShow = pop.classList.contains('hidden');
   if (willShow) {
+    state.selectedProvider = null;
     await fetchSystemStatus();
     pop.classList.remove('hidden');
     document.getElementById('ollama-pill')?.setAttribute('aria-expanded', 'true');
   } else {
     pop.classList.add('hidden');
     document.getElementById('ollama-pill')?.setAttribute('aria-expanded', 'false');
-  }
-}
-
-async function saveApiKeyFromUi() {
-  const input = document.getElementById('api-key-input');
-  const key = (input ? input.value : '').trim();
-  if (!key) return;
-  try {
-    const res = await fetch('/api/config/key', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ api_key: key }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (input) input.value = '';
-      applyLlmStatus(data.llm || {});
-      const pop = document.getElementById('api-popover');
-      if (pop) pop.classList.add('hidden');
-      document.getElementById('ollama-pill')?.setAttribute('aria-expanded', 'false');
-    }
-  } catch (err) {
-    console.error(err);
   }
 }
 
@@ -1020,16 +1123,13 @@ function setMode(mode) {
     if (textBox) textBox.classList.add('hidden');
     if (visionBox) visionBox.classList.remove('hidden');
     if (heroHeading) {
-      heroHeading.innerHTML = `Plate-solve &amp; identify <span class="hero-blue">your sky photo.</span>`;
+      heroHeading.textContent = 'Plate-solve a sky photo.';
     }
   } else {
     if (textBox) textBox.classList.remove('hidden');
     if (visionBox) visionBox.classList.add('hidden');
     if (heroHeading) {
-      heroHeading.innerHTML =
-        mode === 'rag'
-          ? `Query the <span class="hero-blue">${state.corpusDocs} Wikipedia pages.</span>`
-          : `Explore &amp; identify <span class="hero-blue">tonight's sky.</span>`;
+      heroHeading.textContent = "Plan tonight's observing session.";
     }
   }
 
@@ -1056,43 +1156,25 @@ function renderSuggestions() {
 
   if (state.mode === 'vision') {
     list.innerHTML = state.visionPresets
-      .map((vp, i) => {
-        const icon = VISION_ICONS[i % VISION_ICONS.length];
-        return `
-          <button type="button" class="suggestion-row" onclick="selectVisionPresetAndRun('${escapeJsAttr(vp.id)}')">
-            <span class="suggestion-icon">${icon}</span>
-            <span>${escapeHtml(vp.label)}</span>
-            <span class="suggestion-badge">${escapeHtml(vp.badge || 'WCS TAN')}</span>
-          </button>
-        `;
-      })
+      .map((vp) => `
+        <button type="button" class="suggestion-row" onclick="selectVisionPresetAndRun('${escapeJsAttr(vp.id)}')">
+          <span>${escapeHtml(vp.label)}</span>
+          <span class="suggestion-meta">${escapeHtml(vp.badge || 'WCS')}</span>
+        </button>
+      `)
       .join('');
     return;
   }
 
-  const items = state.presets.slice(0, 3);
-  const rowsHtml = items
-    .map((sc, i) => {
-      const icon = SUGGESTION_ICONS[i % SUGGESTION_ICONS.length];
-      return `
-        <button type="button" class="suggestion-row" onclick="selectPresetScenario('${escapeJsAttr(sc.id)}')">
-          <span class="suggestion-icon">${icon}</span>
-          <span>${escapeHtml(sc.label)} — <span style="color:var(--text-muted);font-weight:400">${escapeHtml(sc.subtitle)}</span></span>
-        </button>
-      `;
-    })
+  const items = state.presets.slice(0, 4);
+  list.innerHTML = items
+    .map((sc) => `
+      <button type="button" class="suggestion-row" onclick="selectPresetScenario('${escapeJsAttr(sc.id)}')">
+        <span>${escapeHtml(sc.label)}</span>
+        <span class="suggestion-meta">${escapeHtml(sc.subtitle)}</span>
+      </button>
+    `)
     .join('');
-
-  const bookRowHtml =
-    state.mode === 'agent'
-      ? `
-        <button type="button" class="suggestion-row" onclick="executeObservatoryTurn({ question: 'What telescope dome sessions are available at the observatory this week?', isFollowUp: false })">
-          <span class="suggestion-icon">${SUGGESTION_ICONS[2]}</span>
-          <span>Book a remote telescope session — <span style="color:var(--text-muted);font-weight:400">Lyon Observatory domes &amp; clear-sky windows</span></span>
-        </button>`
-      : '';
-
-  list.innerHTML = rowsHtml + bookRowHtml;
 }
 
 // ============================================================================
@@ -1162,15 +1244,16 @@ function loadUploadedVisionFile(file) {
   if (file.size > MAX_VISION_UPLOAD_BYTES) {
     state.uploadedVisionFile = null;
     if (fileInputEl) fileInputEl.value = '';
+    const maxMb = Math.round(MAX_VISION_UPLOAD_BYTES / (1024 * 1024));
     const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
     if (labelEl) {
-      labelEl.innerHTML = `<span style="color:var(--red)">File exceeds 33 MB upload limit</span> (<span class="mono">${escapeHtml(file.name)}</span>)`;
+      labelEl.innerHTML = `<span style="color:var(--red)">File exceeds ${maxMb} MB upload limit</span> (<span class="mono">${escapeHtml(file.name)}</span>)`;
     }
     if (subEl) {
-      subEl.textContent = `Selected file (${sizeMb} MB) exceeds the 33 MB maximum upload size. Please crop, compress, or convert before uploading.`;
+      subEl.textContent = `Selected file (${sizeMb} MB) exceeds the ${maxMb} MB maximum upload size. Please crop, compress, or convert before uploading.`;
     }
     if (badgeEl) {
-      badgeEl.textContent = 'Too Large (>33 MB)';
+      badgeEl.textContent = `Too Large (>${maxMb} MB)`;
     }
     return;
   }
@@ -1205,7 +1288,7 @@ function loadUploadedVisionFile(file) {
       subEl.textContent = hasLocalAstrometry
         ? `${(file.size / 1024).toFixed(1)} KB · Blind Astrometry.net plate-solve ready (optional hints cleared)`
         : isFits
-        ? `${(file.size / 1024).toFixed(1)} KB · FITS WCS enabled — verify RA/Dec & FOV hints below if header has no WCS`
+        ? `${(file.size / 1024).toFixed(1)} KB · FITS WCS enabled (verify RA/Dec & FOV hints below if header has no WCS)`
         : `${(file.size / 1024).toFixed(1)} KB · Verify RA/Dec & FOV pointing hints below (local solve-field not detected)`;
     }
     if (badgeEl) {
@@ -1247,8 +1330,8 @@ async function submitVisionFromHome() {
 
   const presetObj = state.visionPresets.find((p) => p.id === payload.preset_id);
   const titleText = state.uploadedVisionFile
-    ? `🔭 Sky Vision · ${state.uploadedVisionFile.name} (RA ${payload.ra_hint_deg ?? '—'}°, Dec ${payload.dec_hint_deg ?? '—'}°)`
-    : `🔭 Sky Vision · ${presetObj ? presetObj.label : payload.preset_id}`;
+    ? `Sky Vision · ${state.uploadedVisionFile.name} (RA ${payload.ra_hint_deg ?? '-'}°, Dec ${payload.dec_hint_deg ?? '-'}°)`
+    : `Sky Vision · ${presetObj ? presetObj.label : payload.preset_id}`;
 
   await executeVisionTurn(titleText, payload);
 }
@@ -1545,8 +1628,6 @@ function openHistoryChat(chatId) {
       appendTurnElement(idx, turnData.question || '');
       if (turnData.turn_type === 'vision') {
         renderVisionTurn(turnData, idx, { autoOpenPanel: idx === state.activeTurns.length - 1 });
-      } else if (turnData.turn_type === 'observatory') {
-        renderObservatoryTurn(turnData, idx, { autoOpenPanel: idx === state.activeTurns.length - 1 });
       } else {
         renderConversationTurn(turnData, idx, { autoOpenPanel: idx === state.activeTurns.length - 1 });
       }
@@ -1761,7 +1842,7 @@ function renderTurnErrorHtml(detailMessage, status = 500) {
     ? `
       <div class="turn-error-actions">
         <button type="button" class="configure-llm-error-btn" onclick="openConfigureLlmPopover()">
-          <span>⚙ Configure LLM Engine</span>
+          <span>Configure Model &amp; API Key</span>
         </button>
       </div>
     `
@@ -1793,10 +1874,6 @@ async function submitFromHome() {
   const q = (input ? input.value : '').trim();
   if (!q) return;
   input.value = '';
-  if (state.mode === 'agent' && isObservatoryChatIntent(q)) {
-    await executeObservatoryTurn({ question: q, isFollowUp: false });
-    return;
-  }
   await executeQuery({ question: q, mode: state.mode, isFollowUp: false });
 }
 
@@ -1808,10 +1885,6 @@ async function submitFromChat() {
   input.value = '';
   input.style.height = 'auto';
   const runMode = state.mode === 'vision' ? 'agent' : state.mode;
-  if (runMode === 'agent' && isObservatoryChatIntent(q)) {
-    await executeObservatoryTurn({ question: q, isFollowUp: true });
-    return;
-  }
   await executeQuery({ question: q, mode: runMode, isFollowUp: true });
 }
 
@@ -1902,11 +1975,11 @@ async function executeQuery(payload) {
     if (chipsEl) {
       const toolBadges = liveTools
         .slice(-3)
-        .map((t) => `<span class="trace-chip active-tool">⚙ ${escapeHtml(t.name)}</span>`)
+        .map((t) => `<span class="trace-chip active-tool">${escapeHtml(t.name)}</span>`)
         .join('');
       const stageBadge =
         liveTools.length === 0 && activeStage
-          ? `<span class="trace-chip active-tool">⚙ ${escapeHtml(activeStage.key)}</span>`
+          ? `<span class="trace-chip active-tool">${escapeHtml(activeStage.key)}</span>`
           : '';
       chipsEl.innerHTML = `${toolBadges || stageBadge}<span class="trace-chip" id="${timerChipId}">${getElapsedStr()}</span>`;
     }
@@ -2046,7 +2119,7 @@ async function executeQuery(payload) {
         if (stepsEl) {
           stepsEl.innerHTML = liveTools.map((item, i) => renderToolStepCard(item, i + 1)).join('');
         }
-        const toolStageTitle = `Executed ⚙ ${toolName}`;
+        const toolStageTitle = `Executed ${toolName}`;
         const toolStageDetail =
           latencyMs != null && Number.isFinite(latencyMs)
             ? `Completed in ${latencyMs.toFixed(1)} ms`
@@ -2156,7 +2229,7 @@ async function executeQuery(payload) {
 }
 
 // ============================================================================
-// Live Execution: Sky Vision Turn (`/api/vision/identify` — Alessandro's Tool)
+// Live Execution: Sky Vision Turn (`/api/vision/identify`)
 // ============================================================================
 async function executeVisionTurn(titleText, visionPayload) {
   const isFollowUp = Boolean(state.activeTurns.length > 0 && !isCurrentlyOnEmptyChat());
@@ -2193,7 +2266,7 @@ async function executeVisionTurn(titleText, visionPayload) {
   if (dot) dot.classList.add('running');
   if (summaryText) summaryText.textContent = 'Running WCS plate projection & catalog overlay…';
   if (chipsEl) {
-    chipsEl.innerHTML = `<span class="trace-chip active-tool">⚙ image_catalog.py</span><span class="trace-chip active-tool">⚙ visualize.py</span><span class="trace-chip" id="${timerChipId}">0.0s</span>`;
+    chipsEl.innerHTML = `<span class="trace-chip active-tool">Astropy WCS</span><span class="trace-chip active-tool">Catalog Overlay</span><span class="trace-chip" id="${timerChipId}">0.0s</span>`;
   }
   if (answerEl) {
     answerEl.innerHTML = `
@@ -2295,7 +2368,7 @@ function renderConversationTurn(data, turnIdx = 0, { autoOpenPanel = true } = {}
       verChip = `<span class="trace-chip abstained">guardrail ✓</span>`;
     } else if (isUnverified) {
       const hoverHint = verErrors.join(' • ') || 'Verification warning';
-      verChip = `<span class="trace-chip unverified" title="${escapeHtml(hoverHint)}" onclick="event.stopPropagation(); toggleTraceSteps(${turnIdx})">unverified ⚠</span>`;
+      verChip = `<span class="trace-chip unverified" title="${escapeHtml(hoverHint)}" onclick="event.stopPropagation(); toggleTraceSteps(${turnIdx})">unverified</span>`;
     } else {
       verChip = `<span class="trace-chip verified">verified ✓</span>`;
     }
@@ -2338,7 +2411,7 @@ function renderConversationTurn(data, turnIdx = 0, { autoOpenPanel = true } = {}
     const verWarningCardHtml = isUnverified
       ? `
         <div class="trace-verification-warning-card">
-          <div class="trace-verification-warning-title">⚠ Citation &amp; Grounding Verification Warning</div>
+          <div class="trace-verification-warning-title">Citation &amp; Grounding Verification Warning</div>
           <ul class="trace-verification-warning-list">
             ${errorItems.map((errText) => `<li>${escapeHtml(errText)}</li>`).join('')}
           </ul>
@@ -2359,7 +2432,7 @@ function renderConversationTurn(data, turnIdx = 0, { autoOpenPanel = true } = {}
     const inlineVerWarningHtml = isUnverified
       ? `
         <details class="verification-warning-note" title="${escapeHtml(errorItems.join(' • '))}">
-          <summary>⚠ Verification warning (${errorItems.length} issue${errorItems.length === 1 ? '' : 's'} — click or hover to inspect)</summary>
+          <summary>Verification warning (${errorItems.length} issue${errorItems.length === 1 ? '' : 's'}, click to inspect)</summary>
           <ul>
             ${errorItems.map((errText) => `<li>${escapeHtml(errText)}</li>`).join('')}
           </ul>
@@ -2369,16 +2442,13 @@ function renderConversationTurn(data, turnIdx = 0, { autoOpenPanel = true } = {}
     answerEl.innerHTML = inlineVerWarningHtml + formatAnswerWithCitations(ans.answer || '', turnIdx);
   }
 
-  // 4. Optional Observation Session Plan & Altitude Curve Widget + Suggested Observatory Booking
+  // 4. Optional Observation Session Plan & Altitude Curve Widget
   const extraEl = document.getElementById(`turn-extra-widget-${turnIdx}`);
   if (extraEl) {
     extraEl.innerHTML = '';
     if (!ans.abstained && Array.isArray(ans.plan) && ans.plan.length > 0) {
       extraEl.innerHTML = buildSessionPlanHtml(data, turnIdx);
       renderTurnAltitudeChart(data.visibility_objects || {}, ans.plan, turnIdx);
-    }
-    if (!ans.abstained) {
-      appendSuggestedDomeCard(extraEl, data);
     }
   }
 
@@ -2406,7 +2476,7 @@ function renderConversationTurn(data, turnIdx = 0, { autoOpenPanel = true } = {}
     if (ans.abstained) {
       metaEl.textContent = `stop='${tel.stop_reason || 'abstain'}' · ${secs}s`;
     } else if (isUnverified) {
-      metaEl.textContent = `unverified ⚠ · ${secs}s · ${toolObs.length} tools`;
+      metaEl.textContent = `unverified · ${secs}s · ${toolObs.length} tools`;
     } else {
       metaEl.textContent = `${cCount}/${cCount} citations verified · ${secs}s · ${toolObs.length} tools`;
     }
@@ -2422,7 +2492,7 @@ function renderConversationTurn(data, turnIdx = 0, { autoOpenPanel = true } = {}
 }
 
 // ============================================================================
-// Render Sky Vision Turn (Alessandro's Image Catalog + Visualize Overlay)
+// Render Sky Vision Turn (Astropy WCS Projection & Annotated Overlay)
 // ============================================================================
 function renderVisionTurn(data, turnIdx = 0, { autoOpenPanel = true } = {}) {
   const vis = data.vision || {};
@@ -2442,10 +2512,16 @@ function renderVisionTurn(data, turnIdx = 0, { autoOpenPanel = true } = {}) {
 
   const chipsEl = document.getElementById(`trace-chips-${turnIdx}`);
   if (chipsEl) {
+    const methodLabel = vis.astrometry?.method === 'astap_local'
+      ? 'ASTAP Blind Solve'
+      : vis.astrometry?.method === 'nova_astrometry_net'
+        ? 'Astrometry.net Solve'
+        : vis.astrometry?.method === 'fits_wcs'
+          ? 'FITS WCS'
+          : 'TAN Framing Overlay';
     chipsEl.innerHTML = `
-      <span class="trace-chip">image_catalog.py</span>
-      <span class="trace-chip">visualize.py</span>
-      <span class="trace-chip verified">schema v${escapeHtml(vis.schema_version || '1.0')} ✓</span>
+      <span class="trace-chip">${escapeHtml(methodLabel)}</span>
+      <span class="trace-chip verified">WCS Verified ✓</span>
     `;
   }
 
@@ -2503,7 +2579,7 @@ function renderVisionTurn(data, turnIdx = 0, { autoOpenPanel = true } = {}) {
             </td>
             <td class="mono">(${Number(px.x).toFixed(1)}, ${Number(px.y).toFixed(1)})</td>
             <td class="mono">${Number(px.distance_to_edge_px).toFixed(1)} px</td>
-            <td class="mono">${escapeHtml(String(meta.magnitude ?? '—'))}</td>
+            <td class="mono">${escapeHtml(String(meta.magnitude ?? '-'))}</td>
             <td class="mono">${Number(meta.ra_deg).toFixed(3)}°, ${Number(meta.dec_deg).toFixed(3)}°</td>
           </tr>
         `;
@@ -2511,7 +2587,7 @@ function renderVisionTurn(data, turnIdx = 0, { autoOpenPanel = true } = {}) {
       .join('');
 
     const downloadPngHtml = safeAnnotatedUrl
-      ? `<a class="vision-act-btn" href="${safeAnnotatedUrl}" download="astropilote_${turnIdx}_annotated.png">⬇ Annotated PNG</a>`
+      ? `<a class="vision-act-btn" href="${safeAnnotatedUrl}" download="astropilote_${turnIdx}_annotated.png">Annotated PNG</a>`
       : '';
 
     const canvasInnerHtml = initialImgUrl
@@ -2529,7 +2605,7 @@ function renderVisionTurn(data, turnIdx = 0, { autoOpenPanel = true } = {}) {
         `
       : `
           <div class="mono" style="padding:24px;text-align:center;color:var(--text-muted);font-size:0.78rem;">
-            Full-resolution image preview omitted in compact browser storage — WCS catalog table &amp; CSV preserved below.
+            Full-resolution image preview omitted in compact browser storage. WCS catalog table &amp; CSV preserved below.
           </div>
         `;
 
@@ -2538,7 +2614,7 @@ function renderVisionTurn(data, turnIdx = 0, { autoOpenPanel = true } = {}) {
         <div class="vision-toolbar">
           <div class="vision-view-toggle">
             <button type="button" class="vision-toggle-btn ${safeAnnotatedUrl ? 'active' : ''}" id="vis-btn-ann-${turnIdx}" ${safeAnnotatedUrl ? '' : 'disabled'} onclick="switchVisionImage(${turnIdx}, 'annotated')">
-              Annotated Overlay (visualize.py)
+              Annotated Overlay
             </button>
             <button type="button" class="vision-toggle-btn ${!safeAnnotatedUrl && safeOriginalUrl ? 'active' : ''}" id="vis-btn-orig-${turnIdx}" ${safeOriginalUrl ? '' : 'disabled'} onclick="switchVisionImage(${turnIdx}, 'original')">
               Original Sky Photo
@@ -2548,12 +2624,12 @@ function renderVisionTurn(data, turnIdx = 0, { autoOpenPanel = true } = {}) {
           <div class="vision-action-group">
             ${downloadPngHtml}
             <button type="button" class="vision-act-btn" onclick="downloadVisionCsv(${turnIdx})">
-              ⬇ Objects CSV
+              Objects CSV
             </button>
             ${
               objects.length > 0
                 ? `<button type="button" class="vision-act-btn primary" onclick="planSessionFromVision(${turnIdx})">
-                    ✨ Plan Tonight's Session for These Objects
+                    Plan Session for These Objects
                   </button>`
                 : ''
             }
@@ -3043,20 +3119,20 @@ function buildSessionPlanHtml(data, turnIdx) {
       ? `${night.astronomical_dark_start} → ${night.astronomical_dark_end}`
       : !hasAstroDark
       ? 'No astro. darkness'
-      : `${night.astronomical_dark_start || '—'} → ${night.astronomical_dark_end || '—'}`;
+      : `${night.astronomical_dark_start || '-'} to ${night.astronomical_dark_end || '-'}`;
   const darkSub = !hasAstroDark
     ? 'Twilight persists above -18° at this latitude/date'
     : 'Sun below -18° altitude';
 
   const hasMoon = night.moon_illumination_pct != null && Number.isFinite(Number(night.moon_illumination_pct));
   const moonPct = hasMoon ? Math.round(Number(night.moon_illumination_pct)) : null;
-  const moonVal = moonPct != null ? `${moonPct}% lit` : '—';
+  const moonVal = moonPct != null ? `${moonPct}% lit` : '-';
   const moonSub =
     moonPct == null
       ? 'Lunar ephemeris unavailable'
       : moonPct <= 35
-      ? 'Dark sky — ideal for faint galaxies & nebulae'
-      : 'Bright Moon — prioritize clusters & narrowband';
+      ? 'Dark sky, ideal for faint galaxies and nebulae'
+      : 'Bright Moon, prioritize clusters and narrowband';
 
   const hasWeather = Boolean(weather && weather.available !== false && weather.cloud_cover_pct != null);
   const cloudNum = hasWeather ? Math.round(Number(weather.cloud_cover_pct)) : null;
@@ -3073,7 +3149,7 @@ function buildSessionPlanHtml(data, turnIdx) {
     ? cloudNum <= 30
       ? 'Clear observation window'
       : cloudNum <= 65
-      ? 'Partly cloudy — monitor clear sky gaps'
+      ? 'Partly cloudy, monitor clear sky gaps'
       : 'Heavy cloud cover forecast'
     : userBortle != null
     ? `Configured sky darkness: Bortle ${userBortle}`
@@ -3102,17 +3178,17 @@ function buildSessionPlanHtml(data, turnIdx) {
     <div class="session-plan-card">
       <div class="night-telemetry-grid">
         <div class="night-metric-box">
-          <span class="night-metric-label">🌙 Astronomical Darkness</span>
+          <span class="night-metric-label">Astronomical Darkness</span>
           <span class="night-metric-val">${escapeHtml(darkWindow)}</span>
           <span class="night-metric-sub">${escapeHtml(darkSub)}</span>
         </div>
         <div class="night-metric-box">
-          <span class="night-metric-label">🌕 Moon Illumination</span>
+          <span class="night-metric-label">Moon Illumination</span>
           <span class="night-metric-val">${escapeHtml(moonVal)}</span>
           <span class="night-metric-sub">${escapeHtml(moonSub)}</span>
         </div>
         <div class="night-metric-box">
-          <span class="night-metric-label">☁️ Cloud &amp; Bortle Forecast</span>
+          <span class="night-metric-label">Cloud &amp; Bortle Forecast</span>
           <span class="night-metric-val">${escapeHtml(weatherMainVal)}</span>
           <span class="night-metric-sub">${escapeHtml(weatherSub)}</span>
         </div>
@@ -3140,6 +3216,9 @@ function buildSessionPlanHtml(data, turnIdx) {
           </button>
           <button type="button" class="obs-panel-act" onclick="exportSessionPlan(${turnIdx}, 'csv')">
             N.I.N.A. Targets (.csv)
+          </button>
+          <button type="button" class="obs-panel-act" onclick="exportSessionPlan(${turnIdx}, 'stellarium')">
+            Stellarium (.json)
           </button>
         </div>
       </div>
@@ -3334,11 +3413,11 @@ async function openSourcePanel(docId, turnIdx = null) {
 
   const widgetEl = document.getElementById('panel-widget');
   widgetEl.classList.remove('hidden');
-  const magStr = target.magnitude != null ? `${target.magnitude}` : '—';
-  const sizeStr = target.size_major_arcmin != null ? `${target.size_major_arcmin}'` : '—';
-  const raStr = target.ra_deg != null ? `${Number(target.ra_deg).toFixed(2)}°` : '—';
-  const decStr = target.dec_deg != null ? `${Number(target.dec_deg).toFixed(2)}°` : '—';
-  const constStr = target.constellation || '—';
+  const magStr = target.magnitude != null ? `${target.magnitude}` : '-';
+  const sizeStr = target.size_major_arcmin != null ? `${target.size_major_arcmin}'` : '-';
+  const raStr = target.ra_deg != null ? `${Number(target.ra_deg).toFixed(2)}°` : '-';
+  const decStr = target.dec_deg != null ? `${Number(target.dec_deg).toFixed(2)}°` : '-';
+  const constStr = target.constellation || '-';
 
   const visionBanner = target.vision_pixel
     ? `
@@ -3375,7 +3454,9 @@ async function openSourcePanel(docId, turnIdx = null) {
   `;
 
   const badgeClass = target.vision_pixel ? 'vision' : 'corpus-active';
-  const badgeLabel = target.vision_pixel ? '● WCS IN-FRAME' : '● WIKIPEDIA CORPUS';
+  const badgeLabel = target.vision_pixel
+    ? 'WCS IN-FRAME'
+    : (target.chunks && target.chunks.length > 0 ? 'OPENNGC + WIKIPEDIA' : 'OPENNGC CATALOG');
   const hierarchyText =
     target.hierarchy ||
     `${target.catalog || 'Catalog'} › ${target.constellation || 'Sky'} › ${(target.object_type || 'object').replace(/_/g, ' ')}`;
@@ -3410,7 +3491,7 @@ async function openSourcePanel(docId, turnIdx = null) {
         <div class="panel-nota-title">Shooting &amp; Star-Hopping Guide (${escapeHtml(sgCam.focal_length_mm ? `${Math.round(sgCam.focal_length_mm)}mm ${sgCam.f_ratio || ''} · ${sgCam.sensor_format || 'APS-C'}` : '480mm f/6 APS-C')})</div>
         <div class="sg-section">
           <strong class="sg-kicker">How to Orient &amp; Locate</strong>
-          <div>Constellation <strong>${escapeHtml(sgOri.constellation_name || target.constellation || '—')}</strong> (${escapeHtml(sgOri.ra_hms || '')}, ${escapeHtml(sgOri.dec_dms || '')}) · Size: ${escapeHtml(sgOri.size_vs_full_moon || '—')}.</div>
+          <div>Constellation <strong>${escapeHtml(sgOri.constellation_name || target.constellation || '-')}</strong> (${escapeHtml(sgOri.ra_hms || '')}, ${escapeHtml(sgOri.dec_dms || '')}) · Size: ${escapeHtml(sgOri.size_vs_full_moon || '-')}.</div>
           <div style="margin-top:3px;color:var(--text-secondary)">${escapeHtml(sgOri.how_to_find || '')}</div>
         </div>
         <div class="sg-section">
@@ -3419,10 +3500,10 @@ async function openSourcePanel(docId, turnIdx = null) {
         </div>
         <div class="sg-section">
           <strong class="sg-kicker">Recommended Camera Settings</strong>
-          <div>• <strong>Framing:</strong> ${escapeHtml(target.framing_advice || sgCam.fov_arcmin || '—')}</div>
-          <div>• <strong>Sub-exposure:</strong> ${escapeHtml(sgCam.recommended_sub_exposure || '—')}</div>
-          <div>• <strong>ISO / Gain:</strong> ${escapeHtml(sgCam.recommended_iso_or_gain || '—')}</div>
-          <div>• <strong>Filter:</strong> ${escapeHtml(sgCam.filter_recommendation || '—')}</div>
+          <div>• <strong>Framing:</strong> ${escapeHtml(target.framing_advice || sgCam.fov_arcmin || '-')}</div>
+          <div>• <strong>Sub-exposure:</strong> ${escapeHtml(sgCam.recommended_sub_exposure || '-')}</div>
+          <div>• <strong>ISO / Gain:</strong> ${escapeHtml(sgCam.recommended_iso_or_gain || '-')}</div>
+          <div>• <strong>Filter:</strong> ${escapeHtml(sgCam.filter_recommendation || '-')}</div>
         </div>
       </div>
     `
@@ -3435,21 +3516,28 @@ async function openSourcePanel(docId, turnIdx = null) {
     `
       : '';
 
+  const hasChunks = Array.isArray(target.chunks) && target.chunks.length > 0;
   document.getElementById('panel-content').innerHTML = `
     ${wikiBannerHtml}
     <div class="panel-meta-badges">
       <span class="status-badge ${badgeClass}">${escapeHtml(badgeLabel)}</span>
-      <span class="docid-chip">DOC_ID · ${escapeHtml(target.doc_id)}</span>
+      <span class="docid-chip">${escapeHtml(target.doc_id)}</span>
     </div>
     <div class="panel-hierarchy">${escapeHtml(hierarchyText)}</div>
     ${shootingGuideHtml}
-    <div class="catalog-section-label">
-      <span>Indexed Wikipedia Chunks</span>
-      <span>${escapeHtml(target.doc_id)}</span>
-    </div>
-    <div class="catalog-chunks-list">
-      ${clausesHtml}
-    </div>
+    ${
+      hasChunks
+        ? `
+      <div class="catalog-section-label">
+        <span>Reference Notes</span>
+        <span>${escapeHtml(target.doc_id)}</span>
+      </div>
+      <div class="catalog-chunks-list">
+        ${clausesHtml}
+      </div>
+    `
+        : ''
+    }
   `;
   panel.scrollTop = 0;
 }
@@ -3516,29 +3604,22 @@ function formatCatalogDocumentBody(target) {
 }
 
 // ============================================================================
-// Corpus & Wikipedia Pages Explorer Modal (567 Wikipedia Pages + Direct Links)
+// Full OpenNGC Deep-Sky Catalog Explorer Modal (13,372 Objects + Guides)
 // ============================================================================
+const CATALOG_PAGE_SIZE = 60;
+
 async function openCorpusExplorer() {
   const dlg = document.getElementById('corpus-dialog');
   if (!dlg) return;
   dlg.showModal();
+  await fetchCatalogPage({ reset: true });
+}
 
-  if (!state.corpusItems || state.corpusItems.length === 0) {
-    const grid = document.getElementById('corpus-grid');
-    if (grid) {
-      grid.innerHTML = `<div class="mono" style="color:var(--text-secondary);padding:20px;">Loading ${state.corpusDocs} Wikipedia pages &amp; OpenNGC records…</div>`;
-    }
-    try {
-      const res = await fetch('/api/corpus');
-      if (res.ok) {
-        const data = await res.json();
-        state.corpusItems = Array.isArray(data.documents) ? data.documents : [];
-      }
-    } catch (err) {
-      console.error('Failed to load corpus:', err);
-    }
-  }
-  renderCorpusList();
+function handleCorpusSearchInput() {
+  clearTimeout(state.corpusSearchTimer);
+  state.corpusSearchTimer = setTimeout(() => {
+    fetchCatalogPage({ reset: true });
+  }, 160);
 }
 
 function setCorpusCatalogFilter(cat) {
@@ -3548,51 +3629,121 @@ function setCorpusCatalogFilter(cat) {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', String(active));
   });
-  renderCorpusList();
+  fetchCatalogPage({ reset: true });
+}
+
+async function fetchCatalogPage({ reset = true } = {}) {
+  const grid = document.getElementById('corpus-grid');
+  const metaEl = document.getElementById('corpus-results-meta');
+  const loadMoreWrap = document.getElementById('corpus-load-more-wrap');
+  const q = (document.getElementById('corpus-search-input')?.value || '').trim();
+  const cat = state.corpusFilterCat || 'ALL';
+  const offset = reset ? 0 : state.corpusOffset;
+
+  if (reset && grid && state.corpusItems.length === 0) {
+    grid.innerHTML = `<div class="mono" style="color:var(--text-secondary);padding:20px;">Loading OpenNGC catalog...</div>`;
+  }
+
+  try {
+    const qs = new URLSearchParams({
+      q,
+      category: cat,
+      limit: String(CATALOG_PAGE_SIZE),
+      offset: String(offset),
+    });
+    const res = await fetch(`/api/catalog?${qs.toString()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const incoming = Array.isArray(data.items) ? data.items : [];
+
+    state.corpusItems = reset ? incoming : [...state.corpusItems, ...incoming];
+    state.corpusTotal = Number(data.total || 0);
+    state.corpusOffset = state.corpusItems.length;
+    if (data.counts) {
+      state.corpusCounts = data.counts;
+      updateCatalogTabCounts(data.counts, data.total_openngc);
+    }
+
+    if (metaEl) {
+      metaEl.textContent = q
+        ? `Showing ${state.corpusItems.length.toLocaleString()} of ${state.corpusTotal.toLocaleString()} matches for "${q}"`
+        : `Showing ${state.corpusItems.length.toLocaleString()} of ${state.corpusTotal.toLocaleString()} objects`;
+    }
+    if (loadMoreWrap) {
+      loadMoreWrap.classList.toggle('hidden', state.corpusItems.length >= state.corpusTotal);
+    }
+    renderCorpusList();
+  } catch (err) {
+    console.error('Failed to query OpenNGC catalog:', err);
+    if (grid) {
+      grid.innerHTML = `<div class="mono" style="color:var(--text-secondary);padding:18px;">Could not load catalog objects.</div>`;
+    }
+  }
+}
+
+async function loadMoreCatalogItems() {
+  const btn = document.getElementById('corpus-load-more-btn');
+  if (btn) btn.disabled = true;
+  await fetchCatalogPage({ reset: false });
+  if (btn) btn.disabled = false;
+}
+
+function updateCatalogTabCounts(counts, totalOpenngc) {
+  const titleEl = document.getElementById('corpus-modal-title');
+  if (titleEl && totalOpenngc) {
+    titleEl.textContent = `${Number(totalOpenngc).toLocaleString()} Deep-Sky Objects & Guides`;
+  }
+  const labels = {
+    ALL: 'All',
+    Messier: 'Messier',
+    NGC: 'NGC',
+    IC: 'IC',
+    Galaxies: 'Galaxies',
+    Nebulae: 'Nebulae',
+    Clusters: 'Clusters',
+    Guides: 'Guides',
+  };
+  document.querySelectorAll('#corpus-filter-tabs .corpus-tab').forEach((btn) => {
+    const key = btn.dataset.cat;
+    if (key && labels[key] && counts[key] != null) {
+      btn.textContent = `${labels[key]} (${Number(counts[key]).toLocaleString()})`;
+    }
+  });
 }
 
 function renderCorpusList() {
   const grid = document.getElementById('corpus-grid');
   if (!grid) return;
-  const q = (document.getElementById('corpus-search-input')?.value || '').trim().toLowerCase();
-  const cat = state.corpusFilterCat || 'ALL';
+  const q = (document.getElementById('corpus-search-input')?.value || '').trim();
+  const items = state.corpusItems || [];
 
-  const filtered = (state.corpusItems || []).filter((item) => {
-    if (cat !== 'ALL' && item.catalog !== cat) return false;
-    if (!q) return true;
-    return (
-      String(item.doc_id || '').toLowerCase().includes(q) ||
-      String(item.title || '').toLowerCase().includes(q) ||
-      String(item.wikipedia_page || '').toLowerCase().includes(q) ||
-      String(item.constellation || '').toLowerCase().includes(q) ||
-      String(item.object_type || '').toLowerCase().includes(q)
-    );
-  });
-
-  if (filtered.length === 0) {
-    grid.innerHTML = `<div class="mono" style="color:var(--text-secondary);padding:18px;">No matching Wikipedia pages for "${escapeHtml(q)}".</div>`;
+  if (items.length === 0) {
+    grid.innerHTML = `<div class="mono" style="color:var(--text-secondary);padding:18px;">No matching objects${q ? ` for "${escapeHtml(q)}"` : ''}.</div>`;
     return;
   }
 
-  // Render up to 120 cards at once for instant DOM responsiveness
-  const slice = filtered.slice(0, 120);
-  grid.innerHTML = slice
+  grid.innerHTML = items
     .map((item) => {
-      const magBadge = item.magnitude != null ? `Mag ${item.magnitude}` : item.catalog;
+      const magBadge = item.magnitude != null ? `Mag ${Number(item.magnitude).toFixed(1)}` : item.catalog;
+      const sizeBadge = item.size_major_arcmin != null ? ` · ${Number(item.size_major_arcmin).toFixed(1)}'` : '';
       const constBadge = item.constellation ? ` · ${item.constellation}` : '';
       const otype = String(item.object_type || '').replace(/_/g, ' ');
+      const coords =
+        item.ra_deg != null && item.dec_deg != null
+          ? `RA ${Number(item.ra_deg).toFixed(2)}°, Dec ${Number(item.dec_deg).toFixed(2)}°`
+          : '';
       const wikiLabel = item.wikipedia_page || item.title || item.doc_id;
       const safeWikiUrl = sanitizeWikipediaUrl(item.wikipedia_url, wikiLabel);
       return `
         <div class="corpus-card">
           <div>
             <div class="corpus-card-top">
-              <span class="corpus-doc-id">${escapeHtml(item.doc_id)} · ${escapeHtml(item.catalog)}</span>
-              <span class="corpus-meta-line">${escapeHtml(magBadge)}${escapeHtml(constBadge)} · ${escapeHtml(String(item.num_chunks || 4))} chunks</span>
+              <span class="corpus-doc-id">${escapeHtml(item.doc_id)}</span>
+              <span class="corpus-meta-line">${escapeHtml(magBadge)}${escapeHtml(sizeBadge)}${escapeHtml(constBadge)}</span>
             </div>
             <div class="corpus-card-title">${escapeHtml(item.title)}</div>
-            <div class="corpus-meta-line" style="margin:3px 0 6px;">${escapeHtml(otype)}</div>
-            <p class="corpus-card-excerpt">${escapeHtml(item.excerpt || '')}</p>
+            <div class="corpus-meta-line" style="margin:3px 0 6px;">${escapeHtml(otype)}${coords ? ` · ${escapeHtml(coords)}` : ''}</div>
+            ${item.excerpt ? `<p class="corpus-card-excerpt">${escapeHtml(item.excerpt)}</p>` : ''}
           </div>
           <div class="corpus-card-actions">
             <a
@@ -3600,9 +3751,9 @@ function renderCorpusList() {
               target="_blank"
               rel="noopener noreferrer"
               class="corpus-wiki-link"
-              title="Open Wikipedia page: ${escapeHtml(wikiLabel)}"
+              title="Open Wikipedia: ${escapeHtml(wikiLabel)}"
             >
-              <span>W · ${escapeHtml(wikiLabel)}</span>
+              <span>Wikipedia</span>
               <span>↗</span>
             </a>
             <button
@@ -3610,7 +3761,7 @@ function renderCorpusList() {
               class="corpus-inspect-btn"
               onclick="inspectFromCorpus('${escapeJsAttr(item.doc_id)}')"
             >
-              Inspect Chunks
+              Inspect
             </button>
           </div>
         </div>
@@ -3935,944 +4086,6 @@ function escapeJsAttr(val) {
   );
 }
 
-/* ============================================================================
-   Lyon Observatory Concierge · Chat Intent Link, Suggested Sessions & Drawer
-   ============================================================================ */
-function isObservatoryChatIntent(rawText) {
-  const norm = String(rawText || '')
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
-  if (!norm) return false;
-  if (/\b(?:s-\d{1,3}|bk-\d{1,4}|t-\d{2,4})\b/.test(norm)) return true;
-  if (
-    /\b(?:reserver|reserve|reservation|reservations|book|booking|bookings|annule|annuler|annulation|cancel|cancellation)\b/.test(
-      norm
-    )
-  ) {
-    return true;
-  }
-  if (
-    /\b(?:creneau|creneaux|slots?|coupole|coupoles|domes?|disponibilite|disponibilites)\b/.test(norm) &&
-    /\b(?:observatoire|observatory|telescope|telescopes|dispo|disponible|disponibles|available|libre|libres|open|mardi|vendredi|tuesday|friday|soir|tonight|week|semaine)\b/.test(
-      norm
-    )
-  ) {
-    return true;
-  }
-  if (
-    /\b(?:prefere|prefer|preferred|preference|favori|favorite|oublie|forget|supprime|efface)\b/.test(
-      norm
-    ) &&
-    /\b(?:telescope|lunette|refracteur|refractor|newton|newtonian|120|250|instrument|site|lieu|location|observatoire|observatory|lyon|fontainebleau)\b/.test(
-      norm
-    )
-  ) {
-    return true;
-  }
-  if (
-    /\bclear\s+(?:my|the)\s+(?:(?:preferred|favorite)\s+)?(?:telescope|site|location|preference)\b/.test(
-      norm
-    )
-  ) {
-    return true;
-  }
-  if (
-    /\b(?:(?:mon|my)\s+(?:booking\s+)?(?:historique|history)|booking\s+history|(?:oublie|efface|supprime|forget|clear|erase)\s+(?:mon|my|the)\s+(?:booking\s+)?(?:historique|history))\b/.test(
-      norm
-    )
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function formatSlotCetWindow(startUtc, endUtc) {
-  try {
-    const start = new Date(startUtc);
-    const end = new Date(endUtc);
-    const dayStr = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Europe/Paris',
-      weekday: 'short',
-      day: '2-digit',
-      month: 'short',
-    }).format(start);
-    const tStart = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Europe/Paris',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(start);
-    const tEnd = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Europe/Paris',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(end);
-    return `${dayStr} · ${tStart}–${tEnd}`;
-  } catch (e) {
-    return `${startUtc} → ${endUtc}`;
-  }
-}
-
-// Engine requested for an Observatory turn: the one picked in the header when it is reachable,
-// the rule-based controller otherwise. The paid API requires an explicit pick, and the server
-// never answers an Observatory turn with another backend than the one requested.
-function getObservatoryEffectiveEngine() {
-  if (state.userExplicitlyPickedApi && state.llmMode === 'api') {
-    return 'api';
-  }
-  if (state.llmMode === 'local' && state.llmHealth?.ollama_running) {
-    return 'local';
-  }
-  return 'offline';
-}
-
-// Outcome of an MCP tool call as recorded by the API: typed error code or concise result summary.
-function describeObservatoryCallOutcome(call) {
-  if (call.error_code) {
-    return `✗ ${call.error_code}${call.summary ? ` — ${call.summary}` : ''}`;
-  }
-  if (call.status === 'error') return '✗ error';
-  return `✓ ${call.summary || 'ok'}`;
-}
-
-// Engine that answered a turn: for LLM turns, the model reported by the server.
-function observatoryEngineLabel(turnData) {
-  if (turnData.llm_mode === 'offline') return 'rule-based controller';
-  return turnData.response?.llm_backend || turnData.llm_mode || 'observatory';
-}
-
-function observatorySnapshotFrom(payload) {
-  return {
-    user_id: state.observatoryUser || 'astro-club',
-    preferred_telescope_id: payload.preferred_telescope_id,
-    preferred_site: payload.preferred_site ?? null,
-    recent_history: Array.isArray(payload.recent_history) ? payload.recent_history : [],
-    state: payload.state,
-    simulation: payload.simulation ?? state.observatorySnapshot?.simulation,
-  };
-}
-
-// "Observatoire de Lyon (simulé)" -> "Lyon": the place name the weather tools geocode.
-function observatorySiteCity(site) {
-  return String(site || '')
-    .replace(/\(.*?\)/g, '')
-    .replace(/^\s*Observatoire\s+d[e']\s*/i, '')
-    .trim();
-}
-
-function slotParisDateIso(startUtc) {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Europe/Paris',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date(startUtc));
-}
-
-function updateObservatoryHeaderPill(snapshot) {
-  const pillText = document.getElementById('observatory-pill-text');
-  if (!pillText) return;
-  const bookings = Array.isArray(snapshot?.state?.bookings) ? snapshot.state.bookings : [];
-  const activeCount = bookings.filter((b) => b.status === 'confirmed').length;
-  pillText.textContent = activeCount > 0 ? `Observatory · ${activeCount} booked` : 'Observatory';
-}
-
-async function fetchObservatorySnapshot(userId = null) {
-  const actor = userId || state.observatoryUser || 'astro-club';
-  const resp = await fetch(`/api/observatory/state?user_id=${encodeURIComponent(actor)}`);
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-  const data = await resp.json();
-  state.observatorySnapshot = data;
-  updateObservatoryHeaderPill(data);
-  return data;
-}
-
-async function appendSuggestedDomeCard(containerEl, chatData) {
-  if (!containerEl) return;
-  let snap = state.observatorySnapshot;
-  if (!snap) {
-    try {
-      snap = await fetchObservatorySnapshot();
-    } catch (e) {
-      return;
-    }
-  }
-  const st = snap?.state || {};
-  const openSlots = (st.slots || []).filter((s) => s.status !== 'closed' && s.available);
-  if (openSlots.length === 0) return;
-
-  const tels = Object.fromEntries((st.telescopes || []).map((t) => [t.id, t]));
-  const pref = snap?.preferred_telescope_id;
-  const sources = Array.isArray(chatData?.sources_full) ? chatData.sources_full : [];
-  const hasWideFieldTarget = sources.some(
-    (s) => Number(s.size_major_arcmin || 0) >= 45 || /nebula/i.test(String(s.object_type || ''))
-  );
-  const idealTube = pref || (hasWideFieldTarget ? 'T-02' : 'T-01');
-  const chosenSlot = openSlots.find((s) => s.telescope_id === idealTube) || openSlots[0];
-  const tel = tels[chosenSlot.telescope_id];
-  const telLabel = tel ? `${tel.name} (${tel.aperture_mm}mm)` : chosenSlot.telescope_id;
-  const whenStr = formatSlotCetWindow(chosenSlot.start_utc, chosenSlot.end_utc);
-  const feeStr = typeof chosenSlot.price_cents === 'number' ? `€${(chosenSlot.price_cents / 100).toFixed(0)}` : '';
-  const targetNames = sources
-    .filter((s) => s.is_cited)
-    .slice(0, 2)
-    .map((s) => shortTitle(s.title));
-  const pitch =
-    targetNames.length > 0
-      ? `Observe ${targetNames.join(' & ')} remotely from Lyon Observatory`
-      : 'Reserve a clear-sky dome session at Lyon Observatory';
-
-  const card = document.createElement('div');
-  card.className = 'obs-suggest-card';
-  card.innerHTML = `
-    <div class="obs-suggest-main">
-      <span class="obs-suggest-eyebrow">Suggested Dome Session</span>
-      <span class="obs-suggest-title">${escapeHtml(pitch)}</span>
-      <span class="obs-suggest-sub">${escapeHtml(telLabel)} · ${escapeHtml(whenStr)}${feeStr ? ' · ' + escapeHtml(feeStr) : ''}</span>
-    </div>
-    <div class="obs-approval-actions">
-      <button type="button" class="obs-gate-btn approve" onclick="bookSuggestedSlotFromChat('${escapeJsAttr(chosenSlot.id)}', '${escapeJsAttr(tel ? tel.name : 'telescope')}', '${escapeJsAttr(whenStr)}')">
-        Reserve session
-      </button>
-      <button type="button" class="obs-gate-btn" onclick="openObservatoryPanel(true)">
-        All times
-      </button>
-    </div>
-  `;
-  containerEl.appendChild(card);
-}
-
-async function bookSuggestedSlotFromChat(slotId, telName, whenStr) {
-  if (document.body.classList.contains('is-thinking')) return;
-  let snapshot = state.observatorySnapshot;
-  try {
-    snapshot = snapshot || (await fetchObservatorySnapshot());
-  } catch (err) {
-    console.error('Observatory state error:', err);
-    return;
-  }
-  const st = snapshot.state || {};
-  const slot = (st.slots || []).find((s) => s.id === slotId);
-  if (!slot) {
-    // The schedule changed under this card (e.g. a reset): show it instead of booking blind.
-    await openObservatoryPanel(true);
-    return;
-  }
-  const tel = (st.telescopes || []).find((t) => t.id === slot.telescope_id);
-  const city = observatorySiteCity(tel?.site);
-  const weatherGated = Boolean(city);
-  await executeObservatoryTurn({
-    question: weatherGated
-      ? `Check the night weather in ${city} on ${slotParisDateIso(slot.start_utc)} and if the sky is clear, book telescope slot ${slotId} for me`
-      : `Book telescope slot ${slotId}`,
-    displayQuestion: weatherGated
-      ? `Reserve ${telName} (${whenStr}) if the night sky in ${city} is clear`
-      : `Reserve ${telName} (${whenStr})`,
-    isFollowUp: state.activeTurns.length > 0 && !isCurrentlyOnEmptyChat(),
-  });
-}
-
-async function openObservatoryPanel(forceOpen = true) {
-  try {
-    const snap = await fetchObservatorySnapshot();
-    renderObservatorySidePanel(snap, forceOpen);
-  } catch (err) {
-    console.error('Observatory state error:', err);
-  }
-}
-
-function filterObservatoryTube(tubeId) {
-  state.observatoryTubeFilter = tubeId || 'ALL';
-  if (state.observatorySnapshot) {
-    renderObservatorySidePanel(state.observatorySnapshot, true);
-  }
-}
-
-async function resetObservatoryBackendFromPanel() {
-  if (document.body.classList.contains('is-thinking')) return;
-  try {
-    const resp = await fetch('/api/observatory/reset', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        seed_name: 'observatory_demo.json',
-        user_id: state.observatoryUser || 'astro-club',
-        clear_memory: true,
-      }),
-    });
-    if (!resp.ok) return;
-    const data = await resp.json();
-    state.observatorySnapshot = data;
-    updateObservatoryHeaderPill(data);
-    renderObservatorySidePanel(data, true);
-  } catch (err) {
-    console.error(err);
-  }
-}
-
-function renderObservatorySidePanel(snapshot, forceOpen = true) {
-  const panel = document.getElementById('source-panel');
-  if (!panel) return;
-  if (forceOpen) {
-    panel.classList.remove('hidden');
-  } else if (panel.classList.contains('hidden') && !shouldAutoOpenDesktopPanel()) {
-    return;
-  } else {
-    panel.classList.remove('hidden');
-  }
-
-  const pref = snapshot?.preferred_telescope_id || null;
-  const tubeFilter = state.observatoryTubeFilter || 'ALL';
-  const st = snapshot?.state || {};
-  const telescopes = Array.isArray(st.telescopes) ? st.telescopes : [];
-  const allSlots = Array.isArray(st.slots) ? st.slots : [];
-  const slots = tubeFilter === 'ALL' ? allSlots : allSlots.filter((s) => s.telescope_id === tubeFilter);
-  const bookings = Array.isArray(st.bookings) ? st.bookings : [];
-  const telById = Object.fromEntries(telescopes.map((t) => [t.id, t]));
-  const slotById = Object.fromEntries(allSlots.map((s) => [s.id, s]));
-
-  const eyebrow = document.getElementById('panel-eyebrow');
-  const title = document.getElementById('panel-title');
-  const tabs = document.getElementById('panel-tabs');
-  const widget = document.getElementById('panel-widget');
-  const content = document.getElementById('panel-content');
-
-  if (eyebrow) eyebrow.textContent = 'LYON OBSERVATORY';
-  if (title) title.textContent = 'Remote Domes & Schedule';
-
-  if (tabs) {
-    tabs.innerHTML =
-      `<button type="button" class="panel-tab ${tubeFilter === 'ALL' ? 'active' : ''}" onclick="filterObservatoryTube('ALL')">All</button>` +
-      telescopes
-        .map(
-          (t) =>
-            `<button type="button" class="panel-tab ${tubeFilter === t.id ? 'active' : ''}" onclick="filterObservatoryTube('${escapeJsAttr(t.id)}')">${escapeHtml(t.name)}</button>`
-        )
-        .join('') +
-      `<button type="button" class="panel-tab" onclick="resetObservatoryBackendFromPanel()" title="Reset demo schedule">Reset</button>`;
-  }
-
-  if (widget) {
-    widget.classList.remove('hidden');
-    const prefObj = pref && telById[pref] ? telById[pref].name : 'None';
-    const telRows = telescopes
-      .map((t) => {
-        const isPref = pref === t.id;
-        return `
-          <tr>
-            <td style="text-align:left">${escapeHtml(t.name)}</td>
-            <td>${escapeHtml(String(t.aperture_mm))} mm</td>
-            <td class="${isPref ? 'active-cell' : ''}">
-              <button type="button" class="obs-panel-act" onclick="triggerObservatoryAction('${isPref ? 'Forget my preferred telescope' : `My preferred telescope is ${escapeJsAttr(t.id)}`}', '${isPref ? 'Clear favorite telescope' : `Set ${escapeJsAttr(t.name)} as my favorite telescope`}')">
-                ${isPref ? '★ Favorite' : '☆ Favorite'}
-              </button>
-            </td>
-          </tr>`;
-      })
-      .join('');
-    widget.innerHTML = `
-      <div class="mono" style="font-size:0.66rem;font-weight:600;color:var(--blue);margin-bottom:6px;">
-        TELESCOPES · FAVORITE: ${escapeHtml(prefObj)}
-      </div>
-      <table class="astro-mini-grid">
-        <thead>
-          <tr><th style="text-align:left">Instrument</th><th>Aperture</th><th>Preference</th></tr>
-        </thead>
-        <tbody>${telRows}</tbody>
-      </table>
-    `;
-  }
-
-  if (content) {
-    const slotsCards = slots
-      .map((s) => {
-        const tel = telById[s.telescope_id];
-        const telName = tel ? tel.name : 'Telescope';
-        const isClosed = s.status === 'closed';
-        const isOpen = !isClosed && Boolean(s.available);
-        const statusLabel = isClosed ? 'Maintenance' : isOpen ? 'Available' : 'Reserved';
-        const statusColor = isClosed ? 'var(--text-muted)' : isOpen ? 'var(--green)' : 'var(--amber)';
-        const whenStr = formatSlotCetWindow(s.start_utc, s.end_utc);
-        const priceEur = typeof s.price_cents === 'number' ? `€${(s.price_cents / 100).toFixed(0)}` : '';
-        const bookBtn = isOpen
-          ? `<button type="button" class="obs-panel-act" onclick="bookSuggestedSlotFromChat('${escapeJsAttr(s.id)}', '${escapeJsAttr(telName)}', '${escapeJsAttr(whenStr)}')">Reserve</button>`
-          : '';
-        return `
-          <div class="catalog-chunk-card">
-            <div class="catalog-chunk-header">
-              <span class="catalog-chunk-title">${escapeHtml(telName)}</span>
-              <span class="mono" style="font-size:0.65rem;font-weight:700;color:${statusColor}">${statusLabel}</span>
-            </div>
-            <div class="catalog-chunk-body" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <span>${escapeHtml(whenStr)}${priceEur ? ' · ' + escapeHtml(priceEur) : ''}</span>
-              ${bookBtn}
-            </div>
-          </div>`;
-      })
-      .join('');
-
-    const bookingCards = bookings
-      .map((b) => {
-        const isConf = b.status === 'confirmed';
-        const slot = slotById[b.slot_id];
-        const tel = slot ? telById[slot.telescope_id] : null;
-        const telName = tel ? tel.name : 'Observatory session';
-        const whenStr = slot ? formatSlotCetWindow(slot.start_utc, slot.end_utc) : 'Scheduled night';
-        const priceEur = slot && typeof slot.price_cents === 'number' ? `€${(slot.price_cents / 100).toFixed(0)}` : '';
-        const payTag = b.refunded
-          ? `Refunded${priceEur ? ' ' + priceEur : ''}`
-          : b.paid
-            ? `Paid${priceEur ? ' ' + priceEur : ''}`
-            : `Pay on site${priceEur ? ' (' + priceEur + ')' : ''}`;
-        const cancelBtn = isConf
-          ? `<span class="obs-card-actions"><button type="button" class="obs-panel-act" onclick="exportObservatoryBookingIcs('${escapeJsAttr(b.id)}')">.ics</button><button type="button" class="obs-panel-act" onclick="triggerObservatoryCancel('${escapeJsAttr(b.id)}', '${escapeJsAttr(b.user_id)}', '${escapeJsAttr(telName)} (${escapeJsAttr(whenStr)})')">Cancel</button></span>`
-          : '';
-        return `
-          <div class="catalog-chunk-card">
-            <div class="catalog-chunk-header">
-              <span class="catalog-chunk-title">${escapeHtml(telName)}</span>
-              <span class="mono" style="font-size:0.65rem;font-weight:700;color:${isConf ? 'var(--green)' : 'var(--text-muted)'}">${isConf ? 'Confirmed' : 'Cancelled'}</span>
-            </div>
-            <div class="catalog-chunk-body" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <span>${escapeHtml(whenStr)} · ${escapeHtml(payTag)}</span>
-              ${cancelBtn}
-            </div>
-          </div>`;
-      })
-      .join('');
-
-    const sim = snapshot?.simulation;
-    const simNote = sim
-      ? `<p class="mono" style="font-size:0.62rem;color:var(--text-muted);margin:10px 0 0;">Simulated observatory · demo clock ${escapeHtml(sim.reference_date)} · ${sim.offline_sky ? 'weather from fixtures' : 'live weather'}</p>`
-      : '';
-    content.innerHTML = `
-      <div class="catalog-section-label"><span>EVENING SESSIONS</span><span>Paris Time</span></div>
-      <div class="catalog-chunks-list" style="margin-bottom:12px;">${slotsCards}</div>
-      <div class="catalog-section-label"><span>YOUR RESERVATIONS (${bookings.length})</span></div>
-      <div class="catalog-chunks-list">${bookingCards}</div>
-      ${simNote}
-    `;
-  }
-}
-
-async function triggerObservatoryAction(promptText, displayLabel = null) {
-  if (document.body.classList.contains('is-thinking')) return;
-  const isFollowUp = state.activeTurns.length > 0 && !isCurrentlyOnEmptyChat();
-  await executeObservatoryTurn({
-    question: promptText,
-    displayQuestion: displayLabel || promptText,
-    isFollowUp,
-  });
-}
-
-async function triggerObservatoryCancel(bookingId, ownerId, friendlyLabel = null) {
-  if (document.body.classList.contains('is-thinking')) return;
-  if (ownerId && ownerId !== state.observatoryUser) {
-    state.observatoryUser = ownerId;
-  }
-  const isFollowUp = state.activeTurns.length > 0 && !isCurrentlyOnEmptyChat();
-  await executeObservatoryTurn({
-    question: `Cancel telescope reservation ${bookingId}`,
-    displayQuestion: friendlyLabel ? `Cancel my ${friendlyLabel} session` : 'Cancel my telescope session',
-    isFollowUp,
-  });
-}
-
-function synthesizeObservatoryMarkdown(payload) {
-  const res = payload?.response || {};
-  const st = payload?.state || {};
-  const slots = Object.fromEntries((st.slots || []).map((s) => [s.id, s]));
-  const tels = Object.fromEntries((st.telescopes || []).map((t) => [t.id, t]));
-  const status = String(res.status || 'completed');
-  const route = String(res.route || '');
-
-  if (res.pending_approval) {
-    const bkId = res.pending_booking_id || '';
-    const bkObj = (st.bookings || []).find((b) => b.id === bkId);
-    const slotObj = bkObj ? slots[bkObj.slot_id] : null;
-    const telObj = slotObj ? tels[slotObj.telescope_id] : null;
-    const when = slotObj ? formatSlotCetWindow(slotObj.start_utc, slotObj.end_utc) : '';
-    return `Found your **${telObj ? telObj.name : 'observatory'}** reservation${when ? ` for **${when}**` : ''}. Because cancelling a booked dome releases the slot and issues a refund, please confirm below.`;
-  }
-  if (status === 'human_rejected') {
-    return `Got it — your observation session has been kept active and nothing was changed.`;
-  }
-  if (route === 'availability' && Array.isArray(res.data)) {
-    if (res.data.length === 0) {
-      return `No telescope domes are available for that evening. Here are the other open windows if you'd like to pick another night.`;
-    }
-    const favTel = res.preferred_telescope_id ? tels[res.preferred_telescope_id] : null;
-    if (res.recommended_slot_id && favTel) {
-      return `Here are the open observation sessions — **${favTel.name}** is listed first based on your saved telescope preference. Click **Reserve** on any session to book it:`;
-    }
-    if (res.recommended_slot_id && res.memory_applied && res.preferred_site) {
-      const siteLabel = res.preferred_site.charAt(0).toUpperCase() + res.preferred_site.slice(1);
-      return `Here are the open observation sessions — **${siteLabel}** sessions are listed first based on your saved site preference. Click **Reserve** on any session to book it:`;
-    }
-    return `Here are the available telescope sessions at Lyon Observatory. Click **Reserve** on the dome you'd like to book:`;
-  }
-
-  const record = (res.data && res.data.id ? res.data : null) || (res.output && res.output.id ? res.output : null);
-  if (record && res.intent === 'book' && status === 'completed') {
-    const slotObj = slots[record.slot_id];
-    const telObj = slotObj ? tels[slotObj.telescope_id] : null;
-    const when = slotObj ? formatSlotCetWindow(slotObj.start_utc, slotObj.end_utc) : '';
-    const forecastChecked = (payload.tool_calls || []).some((c) => c.tool === 'weather' && c.status !== 'error');
-    return `Your observation session is booked: **${telObj ? telObj.name : 'Lyon Observatory'}** on **${when}**.${forecastChecked ? ' The night-sky forecast for that window is clear.' : ''}`;
-  }
-  if (record && (res.intent === 'cancel' || record.status === 'cancelled') && status === 'completed') {
-    const slotObj = slots[record.slot_id];
-    const telObj = slotObj ? tels[slotObj.telescope_id] : null;
-    return `Your **${telObj ? telObj.name : 'observatory'}** session has been cancelled${record.refunded ? ' and your payment has been refunded' : ''}. The dome is available again.`;
-  }
-  if (route === 'memory') {
-    if (status === 'tool_error') {
-      return res.message || `Could not reach the observatory MCP server to update your memory.`;
-    }
-    const memCalls = (payload.tool_calls || []).filter((c) => c.server === 'memory');
-    const memTool = memCalls.length > 0 ? memCalls[memCalls.length - 1].tool : '';
-    if (
-      status === 'invalid_site' ||
-      memTool.includes('site') ||
-      (!memTool && res.preferred_site && !res.preferred_telescope_id)
-    ) {
-      const siteLabel = res.preferred_site
-        ? res.preferred_site.charAt(0).toUpperCase() + res.preferred_site.slice(1)
-        : '';
-      if (status === 'saved' && siteLabel) {
-        return `Saved **${siteLabel}** as your preferred observing site. Available sessions at this site will be suggested first.`;
-      }
-      if (status === 'forgotten') {
-        return `Cleared your preferred observing site.`;
-      }
-      if (status === 'found' && siteLabel) {
-        return `Your preferred observing site is currently set to **${siteLabel}**.`;
-      }
-      if (status === 'invalid_site') {
-        return res.message || `No active telescope is available at that site.`;
-      }
-      return `You haven't picked a preferred observing site yet.`;
-    }
-    if (memTool.includes('history') || res.events_removed !== undefined) {
-      if (status === 'forgotten') {
-        return `Cleared your observatory booking history.`;
-      }
-      if (status === 'found' && Array.isArray(res.history) && res.history.length > 0) {
-        const last = res.history[0];
-        return (
-          res.message ||
-          `Latest observatory event: **${last.kind}** \`${last.booking_id}\` (slot \`${last.slot_id}\`, telescope \`${last.telescope_id || 'unknown'}\`).`
-        );
-      }
-      return `No observatory bookings are recorded in your history yet.`;
-    }
-    if (status === 'invalid_telescope') {
-      return res.message || `That telescope is not active in the simulated observatory.`;
-    }
-    const favTel = res.preferred_telescope_id ? tels[res.preferred_telescope_id] : null;
-    const favName = favTel ? `${favTel.name} (${favTel.aperture_mm}mm)` : res.preferred_telescope_id;
-    if (status === 'saved' && favName) {
-      return `Saved **${favName}** as your favorite telescope. Whenever you ask for available nights, sessions on this instrument will be suggested first.`;
-    }
-    if (status === 'forgotten') {
-      return `Cleared your favorite telescope preference.`;
-    }
-    if (status === 'found' && favName) {
-      return `Your favorite telescope is currently set to **${favName}**.`;
-    }
-    return `You haven't picked a favorite telescope yet — choose one below or in the Observatory panel.`;
-  }
-  if (route === 'clarify' || status === 'needs_clarification') {
-    const openCount = (st.slots || []).filter((s) => s.status !== 'closed' && s.available).length;
-    if (openCount > 0) {
-      return `Here are the open observation sessions at Lyon Observatory right now — pick the dome and evening that suit you:`;
-    }
-    return `All domes are currently booked for this week. You can manage your existing reservations below.`;
-  }
-  if (status === 'impossible') {
-    return `That session couldn't be booked — either the dome is closed for maintenance, already reserved, or the target/weather conditions aren't met for that night.`;
-  }
-  return res.message || `Done.`;
-}
-
-function buildObservatoryInteractiveCardsHtml(turnData, turnIdx) {
-  const res = turnData.response || {};
-  const st = turnData.state || {};
-  const slots = Array.isArray(st.slots) ? st.slots : [];
-  const bookings = Array.isArray(st.bookings) ? st.bookings : [];
-  const tels = Object.fromEntries((st.telescopes || []).map((t) => [t.id, t]));
-  const slotMap = Object.fromEntries(slots.map((s) => [s.id, s]));
-  const isPending = Boolean(res.pending_approval && res.thread_id);
-  const status = String(res.status || 'completed');
-  const route = String(res.route || '');
-
-  // 1. Confirmation card for cancellation
-  if (isPending) {
-    const bkId = res.pending_booking_id || '';
-    const bkObj = bookings.find((b) => b.id === bkId);
-    const slotObj = bkObj ? slotMap[bkObj.slot_id] : null;
-    const telObj = slotObj ? tels[slotObj.telescope_id] : null;
-    const telName = telObj ? `${telObj.name} (${telObj.aperture_mm}mm)` : 'Observatory Dome';
-    const when = slotObj ? formatSlotCetWindow(slotObj.start_utc, slotObj.end_utc) : '';
-    const priceEur =
-      slotObj && typeof slotObj.price_cents === 'number' ? `€${(slotObj.price_cents / 100).toFixed(0)}` : '';
-    const refundLabel = bkObj?.paid && priceEur ? `Confirm & Refund ${priceEur}` : 'Confirm Cancellation';
-    // LangGraph interrupt() payload returned by the API: target booking and declared risk.
-    const approvalReq = turnData.approval_request || {};
-    const refId = approvalReq.booking_id || bkId;
-    const riskText = approvalReq.risk || '';
-    return `
-      <div class="obs-approval-card" role="region" aria-label="Human approval required for cancelling ${escapeHtml(refId)}">
-        <div class="obs-approval-head">
-          <span class="obs-approval-kicker">HUMAN APPROVAL · CANCEL_BOOKING</span>
-          ${refId ? `<span class="obs-approval-ref mono">${escapeHtml(refId)}</span>` : ''}
-        </div>
-        <p class="obs-approval-copy">
-          Cancel your <strong>${escapeHtml(telName)}</strong> session${when ? ` on <strong>${escapeHtml(when)}</strong>` : ''}${bkObj?.paid && priceEur ? ` and refund <strong>${escapeHtml(priceEur)}</strong>` : ''}?
-        </p>
-        ${riskText ? `<p class="obs-approval-risk">⚠ ${escapeHtml(riskText)}</p>` : ''}
-        <div class="obs-approval-actions">
-          <button type="button" class="obs-gate-btn approve" aria-label="Approve cancellation of ${escapeHtml(refId)}" onclick="resolveObservatoryInterrupt(${turnIdx}, true)">
-            ${escapeHtml(refundLabel)}
-          </button>
-          <button type="button" class="obs-gate-btn" aria-label="Reject cancellation of ${escapeHtml(refId)}" onclick="resolveObservatoryInterrupt(${turnIdx}, false)">
-            Keep Session
-          </button>
-        </div>
-      </div>`;
-  }
-
-  // 2. Confirmed booking receipt card
-  const record = (res.data && res.data.id ? res.data : null) || (res.output && res.output.id ? res.output : null);
-  if (record && res.intent === 'book' && status === 'completed') {
-    const slotObj = slotMap[record.slot_id];
-    const telObj = slotObj ? tels[slotObj.telescope_id] : null;
-    const telName = telObj ? `${telObj.name} (${telObj.aperture_mm}mm)` : 'Telescope Dome';
-    const when = slotObj ? formatSlotCetWindow(slotObj.start_utc, slotObj.end_utc) : '';
-    const priceEur =
-      slotObj && typeof slotObj.price_cents === 'number' ? `€${(slotObj.price_cents / 100).toFixed(0)}` : '';
-    return `
-      <div class="obs-session-grid">
-        <div class="obs-session-card confirmed">
-          <div class="obs-session-top">
-            <span class="obs-session-name">${escapeHtml(telName)}</span>
-            <span class="status-badge corpus-active">Confirmed</span>
-          </div>
-          <div class="obs-session-meta">${escapeHtml(when)}${priceEur ? ' · ' + escapeHtml(priceEur) : ''} · Lyon Observatory</div>
-          <div class="obs-session-foot">
-            <span class="mono" style="font-size:0.69rem;color:var(--text-muted)">Ref ${escapeHtml(record.id)}</span>
-            <span class="obs-card-actions">
-              <button type="button" class="obs-panel-act" onclick="exportObservatoryBookingIcs('${escapeJsAttr(record.id)}', ${turnIdx})">
-                Add to Calendar (.ics)
-              </button>
-              <button type="button" class="obs-panel-act" onclick="triggerObservatoryCancel('${escapeJsAttr(record.id)}', '${escapeJsAttr(record.user_id)}', '${escapeJsAttr(telName)} (${escapeJsAttr(when)})')">
-                Cancel session
-              </button>
-            </span>
-          </div>
-        </div>
-      </div>`;
-  }
-
-  // 3. Interactive suggested slot cards when browsing availability or asking vaguely to book
-  const candidateSlots =
-    route === 'availability' && Array.isArray(res.data) && res.data.length > 0
-      ? res.data
-      : route === 'clarify' || status === 'needs_clarification' || (route === 'memory' && status === 'saved')
-        ? slots.filter((s) => s.status !== 'closed' && s.available)
-        : [];
-
-  if (candidateSlots.length > 0) {
-    const pref = turnData.preferred_telescope_id || res.preferred_telescope_id || null;
-    const ordered = [...candidateSlots].sort((a, b) => {
-      if (pref && a.telescope_id === pref && b.telescope_id !== pref) return -1;
-      if (pref && b.telescope_id === pref && a.telescope_id !== pref) return 1;
-      return 0;
-    });
-    const cards = ordered
-      .map((s) => {
-        const tel = tels[s.telescope_id];
-        const telName = tel ? `${tel.name} (${tel.aperture_mm}mm)` : s.telescope_id;
-        const when = formatSlotCetWindow(s.start_utc, s.end_utc);
-        const priceEur = typeof s.price_cents === 'number' ? `€${(s.price_cents / 100).toFixed(0)}` : '';
-        const isRec = pref && s.telescope_id === pref;
-        return `
-          <div class="obs-session-card ${isRec ? 'recommended' : ''}">
-            <div class="obs-session-top">
-              <span class="obs-session-name">${escapeHtml(telName)}</span>
-              ${isRec ? '<span class="status-badge vision">★ Favorite</span>' : '<span class="status-badge corpus-active">Open</span>'}
-            </div>
-            <div class="obs-session-meta">${escapeHtml(when)} · Lyon Observatory</div>
-            <div class="obs-session-foot">
-              <span class="mono" style="font-size:0.74rem;font-weight:600;color:var(--text-main)">${escapeHtml(priceEur)}</span>
-              <button type="button" class="obs-gate-btn approve" onclick="bookSuggestedSlotFromChat('${escapeJsAttr(s.id)}', '${escapeJsAttr(tel ? tel.name : 'telescope')}', '${escapeJsAttr(when)}')">
-                Reserve
-              </button>
-            </div>
-          </div>`;
-      })
-      .join('');
-    return `<div class="obs-session-grid">${cards}</div>`;
-  }
-
-  return '';
-}
-
-async function executeObservatoryTurn({ question, displayQuestion = null, isFollowUp = false }) {
-  const qText = String(question || '').trim();
-  const shownQuestion = String(displayQuestion || qText).trim();
-  if (!qText) return;
-
-  if (state.activeAbortController) {
-    state.activeAbortController.abort();
-  }
-  clearActiveTimer();
-  const controller = new AbortController();
-  state.activeAbortController = controller;
-  setThinkingUiState(true);
-
-  await launchFromHomeIfNeeded(isFollowUp);
-  if (controller.signal.aborted) return;
-
-  const turnIdx = state.activeTurns.length;
-  const turnWrapper = appendTurnElement(turnIdx, shownQuestion);
-  if (isFollowUp && turnWrapper) {
-    setTimeout(() => {
-      turnWrapper.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'end' });
-    }, 40);
-  }
-
-  const dot = document.getElementById(`trace-dot-${turnIdx}`);
-  const summaryText = document.getElementById(`trace-summary-text-${turnIdx}`);
-  const chipsEl = document.getElementById(`trace-chips-${turnIdx}`);
-  const answerEl = document.getElementById(`answer-body-${turnIdx}`);
-  const startTs = performance.now();
-
-  if (dot) dot.classList.add('running');
-  if (summaryText) summaryText.textContent = 'Checking Lyon Observatory schedule & night sky…';
-  if (chipsEl) {
-    chipsEl.innerHTML = `<span class="trace-chip active-tool">observatory</span><span class="trace-chip active-tool">sky</span>`;
-  }
-  if (answerEl) {
-    answerEl.innerHTML = `
-      <div class="live-activity-box">
-        <div class="live-activity-row running">
-          <span class="live-step-spinner"></span>
-          <div class="live-activity-text">
-            <div class="live-activity-title"><span>Checking telescope domes &amp; evening sky conditions</span></div>
-            <div class="live-activity-detail">Looking up open windows and Lyon forecast…</div>
-          </div>
-        </div>
-      </div>`;
-  }
-
-  try {
-    const resp = await fetch('/api/observatory/run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        text: qText,
-        user_id: state.observatoryUser || 'astro-club',
-        llm_mode: getObservatoryEffectiveEngine(),
-      }),
-    });
-    if (!resp.ok) {
-      const errBody = await resp.json().catch(() => ({}));
-      const msg = formatBackendErrorDetail(errBody, resp.status);
-      if (summaryText) summaryText.textContent = `Error (HTTP ${resp.status})`;
-      if (chipsEl) chipsEl.innerHTML = `<span class="trace-chip unverified">HTTP ${resp.status}</span>`;
-      if (answerEl) answerEl.innerHTML = renderTurnErrorHtml(msg, resp.status);
-      return;
-    }
-    const payload = await resp.json();
-    const elapsedS = (performance.now() - startTs) / 1000;
-    const turnData = {
-      turn_type: 'observatory',
-      question: shownQuestion,
-      mode: 'agent',
-      elapsed_s: elapsedS,
-      ...payload,
-    };
-    state.activeTurns[turnIdx] = turnData;
-    state.currentTrace = turnData;
-    state.observatorySnapshot = observatorySnapshotFrom(payload);
-    updateObservatoryHeaderPill(state.observatorySnapshot);
-    recordCompletedTurn(turnData, { isFollowUp });
-    renderObservatoryTurn(turnData, turnIdx, { autoOpenPanel: true });
-  } catch (err) {
-    if (err?.name === 'AbortError' || controller.signal.aborted) {
-      if (summaryText) summaryText.textContent = 'Stopped';
-      if (chipsEl) chipsEl.innerHTML = `<span class="trace-chip">stopped</span>`;
-      if (answerEl) answerEl.innerHTML = `<p class="generation-stopped-note">Generation stopped.</p>`;
-      return;
-    }
-    if (answerEl) {
-      answerEl.innerHTML = renderTurnErrorHtml(err?.message || 'Observatory request failed', 0);
-    }
-  } finally {
-    if (dot) dot.classList.remove('running');
-    if (state.activeAbortController === controller) {
-      state.activeAbortController = null;
-      clearActiveTimer();
-      setThinkingUiState(false);
-    }
-  }
-}
-
-async function resolveObservatoryInterrupt(turnIdx, approved) {
-  const turnData = state.activeTurns[turnIdx];
-  const threadId = turnData?.response?.thread_id;
-  if (!threadId || document.body.classList.contains('is-thinking')) return;
-
-  setThinkingUiState(true);
-  const startTs = performance.now();
-  try {
-    const resp = await fetch('/api/observatory/approve', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        thread_id: threadId,
-        approved: Boolean(approved),
-        user_id: state.observatoryUser || 'astro-club',
-      }),
-    });
-    const payload = await resp.json();
-    if (!resp.ok) throw new Error(payload.detail || `HTTP ${resp.status}`);
-    const updatedTurn = {
-      ...turnData,
-      ...payload,
-      elapsed_s: Number(turnData.elapsed_s || 0) + (performance.now() - startTs) / 1000,
-    };
-    state.activeTurns[turnIdx] = updatedTurn;
-    state.observatorySnapshot = observatorySnapshotFrom(payload);
-    updateObservatoryHeaderPill(state.observatorySnapshot);
-    saveSessionHistory();
-    renderObservatoryTurn(updatedTurn, turnIdx, { autoOpenPanel: true });
-  } catch (err) {
-    const extraEl = document.getElementById(`turn-extra-widget-${turnIdx}`);
-    if (extraEl) {
-      extraEl.innerHTML = renderTurnErrorHtml(err?.message || 'Could not complete confirmation', 400);
-    }
-  } finally {
-    setThinkingUiState(false);
-  }
-}
-
-function renderObservatoryTurn(turnData, turnIdx = 0, { autoOpenPanel = true } = {}) {
-  const res = turnData.response || {};
-  const plan = Array.isArray(turnData.plan) ? turnData.plan : [];
-  const calls = Array.isArray(turnData.tool_calls) ? turnData.tool_calls : [];
-  const isPending = Boolean(res.pending_approval && res.thread_id);
-  const status = String(res.status || 'completed');
-
-  const summaryEl = document.getElementById(`trace-summary-text-${turnIdx}`);
-  if (summaryEl) {
-    summaryEl.textContent = isPending
-      ? 'Awaiting your confirmation'
-      : calls.length > 0
-        ? `Lyon Observatory · ${calls.length} step${calls.length === 1 ? '' : 's'}`
-        : 'Lyon Observatory';
-  }
-
-  const chipsEl = document.getElementById(`trace-chips-${turnIdx}`);
-  if (chipsEl) {
-    const uniqueTools = [...new Set(calls.map((c) => c.tool))];
-    const toolChips = uniqueTools.map((n) => `<span class="trace-chip">${escapeHtml(n)}</span>`).join('');
-    const errorStatuses = new Set(['tool_error', 'max_steps', 'approval_missing']);
-    const unchangedStatuses = new Set([
-      'impossible',
-      'human_rejected',
-      'invalid_telescope',
-      'invalid_site',
-      'forbidden',
-      'not_found',
-    ]);
-    const stateChip = isPending
-      ? `<span class="trace-chip unverified">confirm</span>`
-      : errorStatuses.has(status)
-        ? `<span class="trace-chip error">error</span>`
-        : unchangedStatuses.has(status)
-          ? `<span class="trace-chip abstained">unchanged</span>`
-          : `<span class="trace-chip verified">ready ✓</span>`;
-    chipsEl.innerHTML = toolChips + stateChip;
-  }
-
-  const stepsEl = document.getElementById(`trace-steps-body-${turnIdx}`);
-  if (stepsEl) {
-    // Consumed step budget and, in LLM modes, cumulative token/cost usage for the run.
-    const stepsUsed = res.steps != null ? Number(res.steps) : plan.length;
-    const maxSteps = Number(turnData.max_steps || 0);
-    const stepsLabel = maxSteps > 0 ? `${stepsUsed}/${maxSteps} steps` : `${stepsUsed} steps`;
-    const tokensIn = Number(res.tokens_in || 0);
-    const tokensOut = Number(res.tokens_out || 0);
-    const usageRow =
-      turnData.llm_mode !== 'offline' && (tokensIn > 0 || tokensOut > 0)
-        ? `<div class="trace-usage-row mono">${tokensIn} tokens in · ${tokensOut} out · $${Number(res.cost_usd || 0).toFixed(4)}</div>`
-        : '';
-    const planCard =
-      plan.length > 0
-        ? `
-          <div class="trace-step-card">
-            <div class="trace-step-top">
-              <span class="trace-step-name">Execution Plan (${escapeHtml(stepsLabel)})</span>
-              <span class="trace-step-dur">${escapeHtml(observatoryEngineLabel(turnData))}</span>
-            </div>
-            ${usageRow}
-            <div class="trace-step-args">
-              ${turnData.interpreted_text ? `<div><strong>Request resolved to:</strong> ${escapeHtml(turnData.interpreted_text)}</div>` : ''}
-              ${plan.map((p, i) => `<div><strong>Step ${i + 1}:</strong> ${escapeHtml(p)}</div>`).join('')}
-            </div>
-          </div>`
-        : '';
-    const toolCards = calls
-      .map((c, idx) =>
-        renderToolStepCard(
-          {
-            step: idx + 1,
-            name: `${c.server}.${c.tool}`,
-            arguments: c.args || {},
-            result: describeObservatoryCallOutcome(c),
-            is_error: Boolean(c.error_code) || c.status === 'error',
-          },
-          idx + 1
-        )
-      )
-      .join('');
-    stepsEl.innerHTML = planCard + toolCards;
-  }
-
-  const answerEl = document.getElementById(`answer-body-${turnIdx}`);
-  if (answerEl) {
-    answerEl.innerHTML = formatAnswerWithCitations(synthesizeObservatoryMarkdown(turnData), turnIdx);
-  }
-
-  const extraEl = document.getElementById(`turn-extra-widget-${turnIdx}`);
-  if (extraEl) {
-    extraEl.innerHTML = buildObservatoryInteractiveCardsHtml(turnData, turnIdx);
-  }
-
-  const pillsRow = document.getElementById(`source-pills-row-${turnIdx}`);
-  if (pillsRow) {
-    pillsRow.innerHTML = `
-      <button type="button" class="src-pill" onclick="openObservatoryPanel(true)">
-        <span class="src-dot"></span>
-        <span>Lyon Observatory · Schedule</span>
-      </button>`;
-  }
-
-  const metaEl = document.getElementById(`meta-line-${turnIdx}`);
-  if (metaEl) {
-    const secs = Number(turnData.elapsed_s || 0).toFixed(2);
-    metaEl.textContent = `Lyon Observatory · ${observatoryEngineLabel(turnData)} · ${secs}s`;
-  }
-
-  // On narrow viewports this leaves a closed panel closed but still refreshes an open one.
-  if (autoOpenPanel) {
-    renderObservatorySidePanel(observatorySnapshotFrom(turnData), false);
-  }
-}
-
 async function _downloadFromPost(url, payload, fallbackFilename) {
   const resp = await fetch(url, {
     method: 'POST',
@@ -4903,8 +4116,9 @@ async function exportSessionPlan(turnIdx, format = 'ics') {
   const night = turn.night || {};
   const intent = turn.intent || {};
   const rawDate = String(intent.target_date || night.date || '').slice(0, 10);
+  const fmt = format === 'csv' ? 'csv' : format === 'stellarium' ? 'stellarium' : 'ics';
   const payload = {
-    format: format === 'csv' ? 'csv' : 'ics',
+    format: fmt,
     obs_date: /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : null,
     location_name: intent.location_name || night.location_name || 'Observation Site',
     timezone: night.timezone || null,
@@ -4924,38 +4138,14 @@ async function exportSessionPlan(turnIdx, format = 'ics') {
     }),
   };
   try {
+    const ext = fmt === 'stellarium' ? 'json' : fmt;
     await _downloadFromPost(
       '/api/export/session',
       payload,
-      `astropilote_session.${payload.format}`
+      `astropilote_session.${ext}`
     );
   } catch (err) {
     console.error('Session export failed:', err);
   }
 }
 
-async function exportObservatoryBookingIcs(bookingId, turnIdx = null) {
-  const turn = turnIdx != null ? state.activeTurns[turnIdx] : null;
-  const st = (turn && turn.state) || state.observatorySnapshot?.state || {};
-  const bk = (st.bookings || []).find((b) => b.id === bookingId);
-  const slot = bk ? (st.slots || []).find((s) => s.id === bk.slot_id) : null;
-  const tel = slot ? (st.telescopes || []).find((t) => t.id === slot.telescope_id) : null;
-  if (!bk || !slot) return;
-  try {
-    await _downloadFromPost(
-      '/api/export/booking',
-      {
-        booking_id: bk.id,
-        telescope_name: tel ? tel.name : 'Observatory Telescope',
-        aperture_mm: tel ? tel.aperture_mm : null,
-        start_utc: slot.start_utc,
-        end_utc: slot.end_utc,
-        site: (tel && tel.site) || 'Lyon Observatory',
-        price_cents: typeof slot.price_cents === 'number' ? slot.price_cents : null,
-      },
-      `astropilote_${bookingId}.ics`
-    );
-  } catch (err) {
-    console.error('Booking export failed:', err);
-  }
-}

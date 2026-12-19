@@ -12,12 +12,10 @@ from astropilote.config import settings
 from astropilote.optics import angular_separation_deg, compute_fov_arcmin
 from astropilote.tools.catalog import load_documents_lookup
 from astropilote.tools.sky import (
-    _gmst_degrees,
-    _julian_date,
-    _moon_radec_and_phase,
     _resolve_timezone_info,
-    _sun_radec,
-    radec_to_altaz,
+    lst_degrees,
+    moon_radec_at,
+    sun_altitudes_deg,
 )
 
 DarknessRegime = Literal["astronomical", "nautical_twilight", "bright_twilight_or_daylight"]
@@ -98,12 +96,9 @@ def compute_nautical_twilight_window(
     min_alt = 90.0
     solar_midnight_hhmm = "01:00"
 
-    for mins in range(0, 9 * 60 + 1, 15):
-        t_loc = start_local + timedelta(minutes=mins)
-        t_utc = t_loc - timedelta(hours=tz_offset_h)
-        jd = _julian_date(t_utc)
-        s_ra, s_dec = _sun_radec(jd)
-        s_alt, _, _ = radec_to_altaz(s_ra, s_dec, lat, lon, t_utc)
+    t_locs = [start_local + timedelta(minutes=mins) for mins in range(0, 9 * 60 + 1, 15)]
+    t_utcs = [t_loc - timedelta(hours=tz_offset_h) for t_loc in t_locs]
+    for t_loc, s_alt in zip(t_locs, sun_altitudes_deg(lat, lon, t_utcs), strict=True):
         if s_alt < min_alt:
             min_alt = s_alt
             solar_midnight_hhmm = t_loc.strftime("%H:%M")
@@ -190,12 +185,10 @@ def _select_dynamic_sky_targets(
     lat_rad = math.radians(lat)
     sin_lat = math.sin(lat_rad)
     cos_lat = math.cos(lat_rad)
-    lst_samples_deg: list[float] = [
-        (_gmst_degrees(_julian_date(dt_u), dt_u) + lon) % 360.0 for dt_u in utc_samples
-    ]
+    lst_samples_deg: list[float] = [lst_degrees(dt_u, lon) for dt_u in utc_samples]
 
     mid_dt = utc_samples[len(utc_samples) // 2]
-    moon_ra_deg, moon_dec_deg, _ = _moon_radec_and_phase(_julian_date(mid_dt))
+    moon_ra_deg, moon_dec_deg, _ = moon_radec_at(mid_dt, lat, lon)
 
     min_alt = max(settings.min_observable_altitude_deg, 25.0)
     is_visual_only = bool(intent and intent.mode == "visual")

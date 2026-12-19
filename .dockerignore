@@ -1,0 +1,16 @@
+.git
+.venv
+.env
+.pytest_cache
+.ruff_cache
+__pycache__
+*.pyc
+.DS_Store
+data/raw/*
+data/processed/*
+data/index/*
+data/cache/*
+data/astrometry/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!data/index/.gitkeep

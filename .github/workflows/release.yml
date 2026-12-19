@@ -1,0 +1,104 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Verify, Build & Publish GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify tag matches pyproject.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(uv run --no-project python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
+          echo "Tag: $TAG_VER | Package: $PKG_VER"
+          test "$TAG_VER" = "$PKG_VER"
+
+      - name: Lint & JS syntax check
+        run: |
+          uvx ruff==0.17.0 check src tests eval
+          uvx ruff==0.17.0 format --check src tests eval
+          node --check src/astropilote/app/static/app.js
+
+      - name: Sync dependencies & build OpenNGC index
+        run: |
+          uv sync --frozen --extra dev
+          uv run python -m astropilote.ingest.run_ingest --offline-fallback
+          uv run python -m astropilote.index.build_index
+
+      - name: Run pytest suite
+        run: uv run pytest -q
+
+      - name: Build wheel & sdist
+        run: uv build
+
+      - name: Extract release notes from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG_VER: ${{ github.ref_name }}
+        run: |
+          uv run --no-project python -c '
+          import os, re, pathlib
+          ver = os.environ["TAG_VER"].lstrip("v")
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.S | re.M)
+          notes = m.group(1).strip() if m else f"AstroPilote v{ver}"
+          pathlib.Path("/tmp/release_notes.md").write_text(notes + "\n", encoding="utf-8")
+          '
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
+            gh release edit "${GITHUB_REF_NAME}" \
+              --title "${GITHUB_REF_NAME}" \
+              --notes-file /tmp/release_notes.md \
+              --latest \
+              --draft=false \
+              --prerelease=false
+          else
+            gh release create "${GITHUB_REF_NAME}" dist/* \
+              --title "${GITHUB_REF_NAME}" \
+              --notes-file /tmp/release_notes.md \
+              --latest
+          fi
+
+      - name: Prune GitHub Releases whose git tags were deleted
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          KEEP_TAGS="$(git tag -l)"
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | "\(.id)\t\(.tag_name)"' | while IFS=$'\t' read -r rel_id rel_tag; do
+            [ -z "$rel_id" ] && continue
+            if ! printf '%s\n' "$KEEP_TAGS" | grep -Fxq "$rel_tag"; then
+              echo "Deleting stale GitHub Release id=${rel_id} tag=${rel_tag}"
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${rel_id}" || true
+            fi
+          done

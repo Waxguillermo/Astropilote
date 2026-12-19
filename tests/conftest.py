@@ -424,6 +424,9 @@ def _hermetic_test_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         "ANTHROPIC_MODEL",
         "ROUTER_MODEL",
         "LLM_MODE",
+        "LLM_BASE_URL",
+        "LLM_API_KEY",
+        "LLM_MODEL",
         "OLLAMA_MODEL",
         "OLLAMA_BASE_URL",
         "EVAL_OFFLINE_MODE",
@@ -436,13 +439,16 @@ def _hermetic_test_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(settings, "llm_mode", "local")
     monkeypatch.setattr(settings, "ollama_base_url", "http://localhost:11434")
     monkeypatch.setattr(settings, "ollama_model", "gemma4")
+    monkeypatch.setattr(settings, "llm_base_url", "")
+    monkeypatch.setattr(settings, "llm_api_key", "")
+    monkeypatch.setattr(settings, "llm_model", "")
     monkeypatch.setattr(settings, "anthropic_api_key", "")
     monkeypatch.setattr(settings, "eval_offline_mode", True)
     monkeypatch.setattr(settings, "strict_corpus_guard", False)
     monkeypatch.setattr(settings, "reference_date", "2026-10-15")
     # A developer `.env` with PHOENIX_ENABLED=true must not make the suite export spans.
     monkeypatch.setattr(settings, "phoenix_enabled", False)
-    monkeypatch.setattr(settings, "agent_policy_path", None)
+    llm_mod.clear_llm_status_cache()
 
     # Clear fixture & HTTP caches so each test starts from clean deterministic state
     world_mod._load_fixtures.cache_clear()

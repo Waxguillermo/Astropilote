@@ -8,7 +8,9 @@ from pydantic import BaseModel, Field
 # Corpus subsets. "Astrophoto" = famous imaging targets missing from the brightness-based
 # selection (mostly nebulae without a visual magnitude); "Guide" = practical observing and
 # astrophotography guides (no sky coordinates).
-CatalogName = Literal["Messier", "Caldwell", "Herschel", "Constellation", "Astrophoto", "Guide"]
+CatalogName = Literal[
+    "Messier", "Caldwell", "Herschel", "Constellation", "Astrophoto", "Guide", "OpenNGC"
+]
 CATALOG_NAMES: tuple[str, ...] = (
     "Messier",
     "Caldwell",
@@ -16,9 +18,12 @@ CATALOG_NAMES: tuple[str, ...] = (
     "Constellation",
     "Astrophoto",
     "Guide",
+    "OpenNGC",
 )
 
-SensorFormat = Literal["APS-C", "full-frame", "micro-4/3", "1-inch", "1/2.8-inch", "smartphone"]
+SensorFormat = Literal[
+    "APS-C", "full-frame", "micro-4/3", "1-inch", "1-inch-square", "1/2.8-inch", "smartphone"
+]
 MountType = Literal["equatorial_goto", "star_tracker", "altaz_goto", "tripod"]
 
 

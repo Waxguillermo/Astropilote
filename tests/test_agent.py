@@ -398,7 +398,7 @@ def test_llm_unavailable_raises_explicit_error(monkeypatch: pytest.MonkeyPatch) 
         run_agent("What is the magnitude of M31?", question_id="q_no_llm")
 
 
-def test_charles_extended_questions_and_edge_cases() -> None:
+def test_extended_edge_cases_and_guardrails() -> None:
     """Verify edge cases (M102, IC 2118 permissive/strict, Atlantis fictional place, full-frame FOV, >14d weather + M42, injections)."""
     ans_m102, _, row_m102 = run_agent("Tell me about Messier 102.", question_id="q045")
     assert ans_m102.abstained is False

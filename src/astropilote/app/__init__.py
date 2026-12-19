@@ -1,1 +1,1 @@
-"""FastAPI backend, custom Observatory Web UI, and Chainlit interface for AstroPilote."""
+"""AstroPilote FastAPI Web UI and REST API package."""

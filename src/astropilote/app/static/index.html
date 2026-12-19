@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AstroPilote — Night Sky Copilot, Hybrid RAG &amp; WCS Vision</title>
-  <link rel="stylesheet" href="/static/styles.css?v=1.7.2" />
+  <title>AstroPilote | Astronomy Session Planner</title>
+  <link rel="stylesheet" href="/static/styles.css?v=2.2.3" />
   <script>
     try {
       if (localStorage.getItem('astropilote_red_night_v1') === '1') {
@@ -14,15 +14,15 @@
   </script>
 </head>
 <body>
-  <!-- Interactive 60fps Deep-Space Starfield Canvas + Breathing Radial Blue Aura (Alter-Ego / Argon Aesthetic) -->
+  <!-- Subtle Deep-Space Starfield Canvas -->
   <canvas id="space-canvas" aria-hidden="true"></canvas>
   <div class="ambient-glow" aria-hidden="true"></div>
 
   <div class="app-shell" id="app-shell">
-    <!-- Floating Minimal Top Corners (jbouniol/french-data-rag layout) -->
+    <!-- Minimal Top Bar -->
     <header class="top-bar">
-      <button type="button" class="corner-brand-pill" onclick="resetToHome()" title="Back to Home Stage" aria-label="AstroPilote — Back to Home Stage">
-        <svg viewBox="0 0 64 64" width="20" height="20" fill="none" aria-hidden="true">
+      <button type="button" class="corner-brand-pill" onclick="resetToHome()" title="Home" aria-label="AstroPilote Home">
+        <svg viewBox="0 0 64 64" width="22" height="22" fill="none" aria-hidden="true">
           <circle cx="32" cy="32" r="22" fill="rgba(56, 189, 248, 0.14)" />
           <path d="M16 42L44 18" stroke="#38BDF8" stroke-width="5" stroke-linecap="round" />
           <polygon points="41,13 51,23 44,26 38,20" fill="#38BDF8" />
@@ -35,100 +35,97 @@
       </button>
 
       <div class="top-right-pills">
-        <!-- Lyon Observatory Schedule & Reservations Drawer Pill -->
-        <button
-          type="button"
-          class="floating-pill"
-          id="observatory-pill-btn"
-          onclick="openObservatoryPanel(true)"
-          title="View available telescope domes and your active reservations at Lyon Observatory"
-          aria-label="View Lyon Observatory sessions and reservations"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color:var(--blue)">
-            <path d="M4 19h16M6 19v-3a6 6 0 0 1 12 0v3" stroke-linecap="round" stroke-linejoin="round" />
-            <path d="M12 10l4.5-4.5M12 4v2" stroke-linecap="round" />
-          </svg>
-          <span id="observatory-pill-text">Observatory</span>
-        </button>
-
-        <!-- Corpus & Wikipedia Pages Explorer Pill -->
+        <!-- Deep-Sky Catalog Explorer -->
         <button
           type="button"
           class="floating-pill"
           id="corpus-explorer-btn"
           onclick="openCorpusExplorer()"
-          title="Browse all 567 indexed Wikipedia pages, OpenNGC objects &amp; practical guides"
-          aria-label="Browse all 567 indexed Wikipedia pages, OpenNGC objects and practical guides"
+          title="Browse indexed deep-sky objects, constellations, and guides"
+          aria-label="Browse deep-sky catalog"
         >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color:var(--blue)">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 0 0 18M12 3a14.5 14.5 0 0 1 0 18" stroke-linecap="round" />
-          </svg>
-          <span id="corpus-pill-text">567 Wikipedia Pages</span>
+          <span id="corpus-pill-text">Catalog</span>
         </button>
 
-        <!-- LLM & Corpus Status Pill + API Key Popover -->
+        <!-- Universal LLM Provider & API Key Popover -->
         <div class="api-popover-anchor">
-          <button type="button" class="floating-pill" id="ollama-pill" onclick="toggleApiPopover()" title="Configure LLM model &amp; Anthropic API key (.env)" aria-label="Configure LLM model and Anthropic API key" aria-expanded="false">
-            <span class="status-dot" id="ollama-dot">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
-                <defs>
-                  <linearGradient id="astro-pill-grad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stop-color="#38BDF8" />
-                    <stop offset="52%" stop-color="#0EA5E9" />
-                    <stop offset="100%" stop-color="#818CF8" />
-                  </linearGradient>
-                </defs>
-                <path d="M12 1.5C12 7.3 16.7 12 22.5 12C16.7 12 12 16.7 12 22.5C12 16.7 7.3 12 1.5 12C7.3 12 12 7.3 12 1.5Z" fill="url(#astro-pill-grad)" />
-              </svg>
-            </span>
-            <span id="ollama-status-text">gemma4 · Local Ollama</span>
+          <button type="button" class="floating-pill" id="ollama-pill" onclick="toggleApiPopover()" title="Configure LLM provider and API key" aria-label="Configure LLM provider and API key" aria-expanded="false">
+            <span class="status-dot-clean" id="ollama-dot" aria-hidden="true"></span>
+            <span id="ollama-status-text">Model</span>
           </button>
 
-          <!-- Provider-aware API Key & Engine Popover (Local Always First) -->
-          <div class="api-popover hidden" id="api-popover" role="region" aria-label="LLM Engine Configuration">
-            <div class="api-provider-tabs" role="tablist" aria-label="LLM engine provider">
-              <button
-                type="button"
-                class="api-provider-tab active"
-                id="api-tab-local"
-                role="tab"
-                aria-selected="true"
-                onclick="selectLlmMode('local')"
-              >
-                <span class="provider-mini-dot" id="provider-dot-local"></span>
-                Local Ollama
-              </button>
-              <button
-                type="button"
-                class="api-provider-tab"
-                id="api-tab-api"
-                role="tab"
-                aria-selected="false"
-                onclick="selectLlmMode('api')"
-              >
-                <span class="provider-mini-dot" id="provider-dot-api"></span>
-                Anthropic API
-              </button>
-            </div>
+          <div class="api-popover hidden" id="api-popover" role="region" aria-label="Model and API Configuration">
             <div class="api-popover-header">
-              <span class="mono" id="api-popover-title" style="font-size:0.68rem; font-weight:600; color:var(--blue)">LOCAL OLLAMA ENGINE</span>
-              <span class="api-key-badge" id="api-key-badge">Checking…</span>
+              <span class="api-popover-heading">Model &amp; Provider</span>
+              <span class="api-key-badge" id="api-key-badge">Checking...</span>
             </div>
-            <p class="api-popover-desc" id="api-popover-desc">
-              Runs locally via Ollama (<span class="mono">gemma4</span>) with zero external API calls.
-            </p>
-            <div class="api-input-row hidden" id="api-input-row">
-              <input
-                type="password"
-                id="api-key-input"
-                class="api-key-input mono"
-                placeholder="sk-ant-api03-..."
-                aria-label="Anthropic API key"
-                autocomplete="off"
-                onkeydown="if(event.key==='Enter'){event.preventDefault();saveApiKeyFromUi();}"
-              />
-              <button type="button" class="api-save-btn" id="btn-save-key" onclick="saveApiKeyFromUi()">Save</button>
+
+            <div class="llm-form-field">
+              <label for="llm-provider-select" class="llm-field-label">Provider</label>
+              <select id="llm-provider-select" class="api-key-input" onchange="handleProviderSelectChange(this.value)">
+                <option value="ollama">Ollama (Local, free)</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="groq">Groq</option>
+                <option value="mistral">Mistral</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="xai">xAI (Grok)</option>
+                <option value="custom">Custom OpenAI-Compatible (LM Studio, llama.cpp...)</option>
+              </select>
+            </div>
+
+            <!-- Local Ollama controls -->
+            <div id="ollama-config-fields" class="llm-form-stack">
+              <div class="llm-form-field" id="ollama-picker-row">
+                <label for="ollama-model-select" class="llm-field-label">Installed Ollama model</label>
+                <select id="ollama-model-select" class="api-key-input mono" onchange="selectOllamaModelFromUi(this.value)"></select>
+              </div>
+              <p class="api-popover-desc" id="ollama-status-note">
+                Runs locally on localhost:11434. Sky Vision and Catalog also work without an LLM.
+              </p>
+            </div>
+
+            <!-- Universal API provider controls (works with any key) -->
+            <div id="api-config-fields" class="llm-form-stack hidden">
+              <div class="llm-form-field">
+                <label for="api-key-input" class="llm-field-label">API Key</label>
+                <input
+                  type="password"
+                  id="api-key-input"
+                  class="api-key-input mono"
+                  placeholder="Paste any API key..."
+                  autocomplete="off"
+                  onkeydown="if(event.key==='Enter'){event.preventDefault();saveUniversalLlmConfig();}"
+                />
+              </div>
+              <div class="llm-form-field">
+                <label for="llm-model-input" class="llm-field-label">Model</label>
+                <input
+                  type="text"
+                  id="llm-model-input"
+                  class="api-key-input mono"
+                  placeholder="gpt-4o-mini / claude-sonnet-4-6 / gemini-2.5-flash"
+                  autocomplete="off"
+                  oninput="this.dataset.dirty='1'"
+                />
+              </div>
+              <div class="llm-form-field" id="llm-base-url-wrap">
+                <label for="llm-base-url-input" class="llm-field-label">Base URL</label>
+                <input
+                  type="url"
+                  id="llm-base-url-input"
+                  class="api-key-input mono"
+                  placeholder="https://api.openai.com/v1"
+                  autocomplete="off"
+                  oninput="this.dataset.dirty='1'"
+                />
+              </div>
+              <div class="llm-form-actions">
+                <span class="llm-save-feedback" id="llm-save-feedback" aria-live="polite"></span>
+                <button type="button" class="api-save-btn" id="btn-save-key" onclick="saveUniversalLlmConfig()">Save</button>
+              </div>
             </div>
           </div>
         </div>
@@ -182,24 +179,24 @@
     <div class="stage-wrapper">
       <main class="main-column" id="main-column">
         <!-- =============================================================== -->
-        <!-- HOME / CENTERED STAGE (jbouniol/french-data-rag)                -->
+        <!-- HOME / CENTERED STAGE                                           -->
         <!-- =============================================================== -->
         <section class="home-stage" id="home-stage">
           <div class="title-row">
             <h1 class="hero-title" id="hero-title-heading">
-              Explore &amp; identify <span class="hero-blue" id="hero-title-accent">tonight's sky.</span>
+              Plan tonight's observing session.
             </h1>
-            <span class="version-tag mono" id="model-version-tag">gemma4 · 567 DSOs</span>
           </div>
 
-          <!-- Central Floating Prompt & Vision Studio Card -->
+          <!-- Central Prompt & Vision Card -->
           <div class="prompt-card" id="home-prompt-card">
-            <!-- Text Prompt Input (Visible in Agent & RAG modes) -->
+            <!-- Text Prompt Input (Visible in Sky Copilot mode) -->
             <div id="home-text-mode-box">
               <textarea
                 id="home-input"
                 rows="2"
-                placeholder="Ask AstroPilote about tonight's sky, a Messier target, or switch to Sky Vision to identify a photo…"
+                aria-label="Ask AstroPilote about tonight's sky"
+                placeholder="Ask about tonight's sky, planets, weather &amp; dew risk, or framing for your optics..."
                 oninput="autoGrow(this)"
                 onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); submitFromHome(); }"
               ></textarea>
@@ -208,29 +205,10 @@
                 <div class="prompt-left-tools">
                   <button
                     type="button"
-                    class="engine-name engine-link"
-                    id="home-engine-label"
-                    onclick="handleHomeEngineClick()"
-                    title="Browse all 567 Wikipedia articles &amp; guides"
-                  >
-                    567 Sky Objects · OpenNGC ↗
-                  </button>
-                  <button type="button" class="vision-quick-pill" onclick="setMode('vision')" title="Identify deep-sky objects inside an astronomical photo">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                      <rect x="3" y="5" width="18" height="14" rx="3" />
-                      <circle cx="12" cy="12" r="3.2" />
-                    </svg>
-                    <span>Identify sky photo</span>
-                  </button>
-                </div>
-
-                <div class="prompt-right-tools">
-                  <button
-                    type="button"
                     class="rig-ghost-btn"
                     id="home-eq-btn"
                     onclick="openEquipmentModal()"
-                    title="Configure camera &amp; optics setup"
+                    title="Configure camera and optics setup"
                     aria-label="Configure camera and optics setup"
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -240,14 +218,11 @@
                     <span id="home-eq-label">Rig</span>
                     <span class="rig-status-dot hidden" id="home-eq-dot"></span>
                   </button>
-                  <div class="model-select-wrap" title="Select AI execution engine">
-                    <select id="home-model-select" class="model-select mono" aria-label="Select AI execution engine" onchange="selectLlmMode(this.value)">
-                      <option value="local" selected>Gemma 4 · Local</option>
-                      <option value="api">Claude Sonnet · API</option>
-                    </select>
-                  </div>
-                  <button type="button" class="send-circle-btn" id="home-send-btn" onclick="submitFromHome()" title="Ask AstroPilote" aria-label="Ask AstroPilote">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                </div>
+
+                <div class="prompt-right-tools">
+                  <button type="button" class="send-circle-btn" id="home-send-btn" onclick="submitFromHome()" title="Send" aria-label="Ask AstroPilote">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                       <path d="M5 12h14M13 5l7 7-7 7" stroke-linecap="round" stroke-linejoin="round" />
                     </svg>
                   </button>
@@ -258,7 +233,7 @@
               </div>
             </div>
 
-            <!-- Sky Vision Upload & WCS Metadata Studio (Visible in Vision mode — Alessandro's Tool) -->
+            <!-- Sky Vision Plate-Solving & WCS Overlay Studio -->
             <div id="home-vision-mode-box" class="vision-studio hidden">
               <input
                 type="file"
@@ -268,41 +243,43 @@
                 onchange="handleVisionFileSelect(event)"
               />
 
-              <div
+              <button
+                type="button"
                 class="vision-dropzone"
                 id="vision-dropzone"
                 onclick="document.getElementById('vision-file-input').click()"
                 ondragover="handleVisionDragOver(event)"
                 ondragleave="handleVisionDragLeave(event)"
                 ondrop="handleVisionDrop(event)"
+                aria-label="Drop or select a sky photo (PNG, JPEG, or FITS)"
               >
-                <div class="vision-drop-icon">
-                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="1.9">
-                    <circle cx="12" cy="12" r="9" stroke-dasharray="3 2" />
-                    <circle cx="12" cy="12" r="3" />
-                    <path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke-linecap="round" />
+                <div class="vision-drop-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--blue)">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="17 8 12 3 7 8" />
+                    <line x1="12" y1="3" x2="12" y2="15" />
                   </svg>
                 </div>
                 <div class="vision-drop-text">
                   <div class="vision-drop-title" id="vision-file-label">
-                    Drop a sky photo (<span class="mono">PNG</span>, <span class="mono">JPEG</span>, <span class="mono">FITS</span>) or click to browse
+                    Drop a sky photo (PNG, JPEG, FITS) or click to browse
                   </div>
                   <div class="vision-drop-sub" id="vision-file-sub">
-                    Projects J2000 catalog centres via WCS &amp; renders cyan target markers (<span class="mono">image_catalog.py</span> + <span class="mono">visualize.py</span>)
+                    Local ASTAP, Astrometry.net, or manual TAN framing overlay. Runs offline without an LLM.
                   </div>
                 </div>
-                <span class="vision-preset-chip mono" id="vision-selected-badge">Or pick a preset below ↓</span>
-              </div>
+                <span class="vision-preset-chip mono" id="vision-selected-badge">Demo plates below</span>
+              </button>
 
-              <!-- Pointing & Optical Metadata Inputs (PhotoMetadata) -->
+              <!-- Optional Pointing & Optical Hints -->
               <div class="vision-meta-grid">
                 <label class="vision-field">
                   <span class="mono">RA Center (°)</span>
-                  <input type="number" step="any" id="vis-ra" class="mono" placeholder="10.6847" value="10.6847" />
+                  <input type="number" step="any" id="vis-ra" class="mono" placeholder="Optional (blind)" value="10.6847" />
                 </label>
                 <label class="vision-field">
                   <span class="mono">Dec Center (°)</span>
-                  <input type="number" step="any" id="vis-dec" class="mono" placeholder="41.2687" value="41.2687" />
+                  <input type="number" step="any" id="vis-dec" class="mono" placeholder="Optional (blind)" value="41.2687" />
                 </label>
                 <label class="vision-field">
                   <span class="mono">Focal (mm)</span>
@@ -316,7 +293,7 @@
                   <span class="mono">FOV Width (°)</span>
                   <input type="number" step="any" id="vis-fov" class="mono" placeholder="5.10" value="5.10" />
                 </label>
-                <label class="vision-field checkbox-field" title="Use embedded FITS celestial WCS header (--trust-fits-wcs)">
+                <label class="vision-field checkbox-field" title="Use embedded FITS celestial WCS header directly">
                   <input type="checkbox" id="vis-trust-wcs" />
                   <span class="mono">Trust FITS WCS</span>
                 </label>
@@ -324,16 +301,13 @@
 
               <div class="prompt-card-Bottom">
                 <div class="prompt-left-tools">
-                  <button type="button" class="engine-name engine-link" id="vision-engine-label" onclick="openCorpusExplorer()">
-                    WCS Plate Solver &amp; Overlay · 447 Localizable DSOs ↗
-                  </button>
+                  <span class="engine-name mono" id="vision-engine-label">
+                    ASTAP / Astrometry.net / TAN WCS
+                  </span>
                 </div>
                 <div class="prompt-right-tools">
                   <button type="button" class="vision-run-btn" id="vision-submit-btn" onclick="submitVisionFromHome()" aria-label="Identify Sky Objects">
-                    <span>Identify Sky Objects</span>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                      <path d="M5 12h14M13 5l7 7-7 7" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
+                    <span>Identify Objects</span>
                   </button>
                   <button type="button" class="stop-circle-btn hidden" id="vision-stop-btn" onclick="abortActiveRequest()" title="Stop Sky Vision solve" aria-label="Stop Sky Vision solve">
                     <span aria-hidden="true">■</span>
@@ -343,16 +317,15 @@
             </div>
           </div>
 
-          <!-- Centered 3-Mode Segmented Pill ("Agent | RAG | Sky Vision") -->
+          <!-- Google Material 3 Underlined Mode Tabs -->
           <div class="center-segmented-wrap">
-            <div class="segmented-pill three-way" id="home-segmented-pill" role="tablist" aria-label="Execution mode">
-              <button type="button" class="seg-opt active" id="seg-agent" role="tab" aria-selected="true" onclick="setMode('agent')">Agent</button>
-              <button type="button" class="seg-opt" id="seg-rag" role="tab" aria-selected="false" onclick="setMode('rag')">RAG</button>
-              <button type="button" class="seg-opt" id="seg-vision" role="tab" aria-selected="false" onclick="setMode('vision')">Sky Vision</button>
+            <div class="g-mode-tabs" id="home-segmented-pill" role="tablist" aria-label="Workspace mode">
+              <button type="button" class="g-mode-tab active" id="seg-agent" role="tab" aria-selected="true" onclick="setMode('agent')">Sky Copilot</button>
+              <button type="button" class="g-mode-tab" id="seg-vision" role="tab" aria-selected="false" onclick="setMode('vision')">Sky Vision</button>
             </div>
           </div>
 
-          <!-- Borderless Minimalist Suggestion List (Adapts to Agent/RAG vs Sky Vision) -->
+          <!-- Minimal Suggestion List -->
           <div class="suggestions-list" id="suggestions-list"></div>
         </section>
 
@@ -360,15 +333,16 @@
         <!-- CONVERSATION & VISION ANALYSIS VIEW (Multi-Turn Thread)         -->
         <!-- =============================================================== -->
         <section class="chat-view hidden" id="chat-view">
-          <div class="chat-turns-list" id="chat-turns-list"></div>
+          <div class="chat-turns-list" id="chat-turns-list" aria-live="polite"></div>
 
-          <!-- Floating Bottom Prompt Card (Follow-up input in active session) -->
+          <!-- Floating Bottom Prompt Card -->
           <div class="bottom-dock">
             <div class="prompt-card compact">
               <textarea
                 id="chat-input"
                 rows="1"
-                placeholder="Ask a follow-up question about tonight's sky or these objects…"
+                aria-label="Ask a follow-up question"
+                placeholder="Ask a follow-up question..."
                 oninput="autoGrow(this)"
                 onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); submitFromChat(); }"
               ></textarea>
@@ -377,23 +351,12 @@
                   <button type="button" class="subtle-tool-btn" onclick="resetToHome()">
                     <span>← Home</span>
                   </button>
-                  <button type="button" class="subtle-tool-btn" onclick="openVisionFromChat()" title="Analyze another sky photo">
-                    <span>Vision</span>
-                  </button>
-                  <button type="button" class="subtle-tool-btn" onclick="openCorpusExplorer()" title="Browse all 567 Wikipedia pages">
-                    <span>Corpus</span>
-                  </button>
-                  <button type="button" class="subtle-tool-btn" onclick="openObservatoryPanel(true)" title="View telescope sessions &amp; reservations">
-                    <span>Observatory</span>
-                  </button>
-                </div>
-                <div class="prompt-right-tools">
                   <button
                     type="button"
                     class="rig-ghost-btn"
                     id="chat-eq-btn"
                     onclick="openEquipmentModal()"
-                    title="Configure camera &amp; optics setup"
+                    title="Configure camera and optics setup"
                     aria-label="Configure camera and optics setup"
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -403,19 +366,14 @@
                     <span id="chat-eq-label">Rig</span>
                     <span class="rig-status-dot hidden" id="chat-eq-dot"></span>
                   </button>
-                  <div class="segmented-pill mini three-way" id="chat-segmented-pill" role="tablist" aria-label="Conversation mode">
-                    <button type="button" class="seg-opt active" id="chat-seg-agent" role="tab" aria-selected="true" onclick="setMode('agent')">Agent</button>
-                    <button type="button" class="seg-opt" id="chat-seg-rag" role="tab" aria-selected="false" onclick="setMode('rag')">RAG</button>
-                    <button type="button" class="seg-opt" id="chat-seg-vision" role="tab" aria-selected="false" onclick="openVisionFromChat()">Vision</button>
-                  </div>
-                  <div class="model-select-wrap" title="Select AI execution engine">
-                    <select id="chat-model-select" class="model-select mono" aria-label="Select AI execution engine" onchange="selectLlmMode(this.value)">
-                      <option value="local" selected>Gemma 4 · Local</option>
-                      <option value="api">Claude Sonnet · API</option>
-                    </select>
+                </div>
+                <div class="prompt-right-tools">
+                  <div class="g-dock-tabs" id="chat-segmented-pill" role="tablist" aria-label="Conversation mode">
+                    <button type="button" class="g-dock-tab active" id="chat-seg-agent" role="tab" aria-selected="true" onclick="setMode('agent')">Copilot</button>
+                    <button type="button" class="g-dock-tab" id="chat-seg-vision" role="tab" aria-selected="false" onclick="openVisionFromChat()">Vision</button>
                   </div>
                   <button type="button" class="send-circle-btn" id="chat-send-btn" onclick="submitFromChat()" title="Send follow-up" aria-label="Send follow-up">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                       <path d="M5 12h14M13 5l7 7-7 7" stroke-linecap="round" stroke-linejoin="round" />
                     </svg>
                   </button>
@@ -458,40 +416,45 @@
     <div class="lightbox-body" id="modal-doc-body"></div>
   </dialog>
 
-  <!-- Corpus & Wikipedia Pages Explorer Dialog (567 Wikipedia Articles + Direct Links) -->
+  <!-- Full OpenNGC Deep-Sky Catalog Explorer Dialog (13,372 Objects + Guides) -->
   <dialog id="corpus-dialog" closedby="any" class="lightbox-modal corpus-modal">
     <div class="lightbox-top corpus-modal-header">
       <div>
-        <span class="mono lightbox-badge">WIKIPEDIA &amp; OPENNGC ENCYCLOPEDIA CORPUS v2</span>
-        <h3 id="corpus-modal-title">567 Indexed Wikipedia Pages, Deep-Sky Objects &amp; Guides</h3>
+        <span class="lightbox-badge">OPENNGC DEEP-SKY CATALOG</span>
+        <h3 id="corpus-modal-title">13,372 Deep-Sky Objects &amp; Guides</h3>
       </div>
       <button type="button" class="tool-icon-btn" onclick="document.getElementById('corpus-dialog').close()" aria-label="Close">✕</button>
     </div>
 
     <div class="corpus-controls-bar">
-      <div class="corpus-filter-tabs" id="corpus-filter-tabs" role="tablist" aria-label="Corpus catalog filter">
-        <button type="button" class="corpus-tab active" role="tab" aria-selected="true" data-cat="ALL" onclick="setCorpusCatalogFilter('ALL')">All (567)</button>
-        <button type="button" class="corpus-tab" role="tab" aria-selected="false" data-cat="Messier" onclick="setCorpusCatalogFilter('Messier')">Messier (110)</button>
-        <button type="button" class="corpus-tab" role="tab" aria-selected="false" data-cat="Caldwell" onclick="setCorpusCatalogFilter('Caldwell')">Caldwell (109)</button>
-        <button type="button" class="corpus-tab" role="tab" aria-selected="false" data-cat="Herschel" onclick="setCorpusCatalogFilter('Herschel')">Herschel NGC (200)</button>
-        <button type="button" class="corpus-tab" role="tab" aria-selected="false" data-cat="Astrophoto" onclick="setCorpusCatalogFilter('Astrophoto')">Astrophoto (28)</button>
-        <button type="button" class="corpus-tab" role="tab" aria-selected="false" data-cat="Constellation" onclick="setCorpusCatalogFilter('Constellation')">Constellations (88)</button>
-        <button type="button" class="corpus-tab" role="tab" aria-selected="false" data-cat="Guide" onclick="setCorpusCatalogFilter('Guide')">Guides (32)</button>
+      <div class="corpus-filter-tabs" id="corpus-filter-tabs" role="tablist" aria-label="Catalog filter">
+        <button type="button" class="corpus-tab active" role="tab" aria-selected="true" data-cat="ALL" onclick="setCorpusCatalogFilter('ALL')">All</button>
+        <button type="button" class="corpus-tab" role="tab" aria-selected="false" data-cat="Messier" onclick="setCorpusCatalogFilter('Messier')">Messier</button>
+        <button type="button" class="corpus-tab" role="tab" aria-selected="false" data-cat="NGC" onclick="setCorpusCatalogFilter('NGC')">NGC</button>
+        <button type="button" class="corpus-tab" role="tab" aria-selected="false" data-cat="IC" onclick="setCorpusCatalogFilter('IC')">IC</button>
+        <button type="button" class="corpus-tab" role="tab" aria-selected="false" data-cat="Galaxies" onclick="setCorpusCatalogFilter('Galaxies')">Galaxies</button>
+        <button type="button" class="corpus-tab" role="tab" aria-selected="false" data-cat="Nebulae" onclick="setCorpusCatalogFilter('Nebulae')">Nebulae</button>
+        <button type="button" class="corpus-tab" role="tab" aria-selected="false" data-cat="Clusters" onclick="setCorpusCatalogFilter('Clusters')">Clusters</button>
+        <button type="button" class="corpus-tab" role="tab" aria-selected="false" data-cat="Guides" onclick="setCorpusCatalogFilter('Guides')">Guides</button>
       </div>
       <div class="corpus-search-wrap">
         <input
           type="search"
           id="corpus-search-input"
-          class="corpus-search-input mono"
-          aria-label="Search corpus pages"
-          placeholder="Search Wikipedia page, Messier/NGC ID, or constellation (e.g. M31, Orion, Ring Nebula)…"
-          oninput="renderCorpusList()"
+          class="corpus-search-input"
+          aria-label="Search OpenNGC deep-sky catalog"
+          placeholder="Search any NGC, IC, Messier ID, name, or constellation (e.g. NGC 7000, M31, IC 1805, Orion)..."
+          oninput="handleCorpusSearchInput()"
         />
       </div>
+      <div class="corpus-results-meta" id="corpus-results-meta"></div>
     </div>
 
     <div class="corpus-modal-body" id="corpus-modal-body">
       <div class="corpus-grid" id="corpus-grid"></div>
+      <div class="corpus-load-more-wrap hidden" id="corpus-load-more-wrap">
+        <button type="button" class="g-outlined-btn" id="corpus-load-more-btn" onclick="loadMoreCatalogItems()">Load more objects</button>
+      </div>
     </div>
   </dialog>
 
@@ -632,7 +595,8 @@
                 <option value="APS-C">APS-C (23.5×15.6 mm)</option>
                 <option value="full-frame">Full-Frame (36×24 mm)</option>
                 <option value="micro-4/3">Micro 4/3 (17.3×13 mm)</option>
-                <option value="1-inch">1" Astro / Smart Scope</option>
+                <option value="1-inch">1" Sensor (13.2×8.8 mm)</option>
+                <option value="1-inch-square">1" Square IMX533 (11.31×11.31 mm)</option>
                 <option value="1/2.8-inch">1/2.8" CMOS · 5.6×3.1 mm</option>
                 <option value="smartphone">Smartphone (7.6×5.7 mm)</option>
               </select>
@@ -670,6 +634,6 @@
     </div>
   </dialog>
 
-  <script src="/static/app.js?v=1.7.3"></script>
+  <script src="/static/app.js?v=2.2.3"></script>
 </body>
 </html>

@@ -8,8 +8,6 @@ from typing import Any
 
 from mcp.types import CallToolResult, TextContent
 
-from astropilote.backend.store import BackendError
-
 
 def _result(payload: dict[str, Any], *, error: bool = False) -> CallToolResult:
     """Always expose the same JSON in MCP text and structured channels."""
@@ -38,7 +36,6 @@ def error_payload(code: str, message: str, **details: Any) -> dict[str, Any]:
 def invoke(action: Callable[[], Any]) -> CallToolResult:
     """Turn every failure into a structured tool error, never a fake success.
 
-    - `BackendError`: domain failure with its own code (`SLOT_UNAVAILABLE`, ...).
     - `ValueError` (excluding internal decode errors): syntactically valid input
       refused by the tool (`INVALID_ARGUMENT`, bounded message).
     - Any other exception: `TOOL_EXECUTION_ERROR` with only the exception type name,
@@ -46,8 +43,6 @@ def invoke(action: Callable[[], Any]) -> CallToolResult:
     """
     try:
         return _result({"ok": True, "data": action()})
-    except BackendError as exc:
-        return _result(exc.as_dict(), error=True)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         return _result(
             error_payload(
@@ -68,18 +63,3 @@ def invoke(action: Callable[[], Any]) -> CallToolResult:
             ),
             error=True,
         )
-
-
-def approval_required(required_action: str = "cancel_booking") -> CallToolResult:
-    """Fail closed: tool-visible state cannot authorize dangerous actions."""
-    return _result(
-        {
-            "ok": False,
-            "error": {
-                "code": "APPROVAL_REQUIRED",
-                "message": "Dangerous action is disabled until a trusted LangGraph human approval is verified.",
-                "details": {"required_action": required_action},
-            },
-        },
-        error=True,
-    )

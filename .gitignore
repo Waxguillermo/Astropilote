@@ -37,7 +37,8 @@ eval/prompt_opt/*/candidate_tree.html
 .vscode/
 *.swp
 
-# Astrometry.net index files (see astropilote/vision/image_catalog.py)
+# Local caches, Astrometry.net & ASTAP indexes
+data/cache/
+data/vision_cache/
 data/astrometry/
-# Agentic Workflows local database
-data/backend/
+data/astap/

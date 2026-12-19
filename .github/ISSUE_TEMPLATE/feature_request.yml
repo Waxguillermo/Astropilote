@@ -1,0 +1,16 @@
+name: Feature Request / Feedback
+description: Suggest an astronomy feature, export format, equipment preset, or LLM improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What workflow or problem would this improve?
+      description: e.g. ASIAIR / KStars export, comet ephemeris, Bortle overlay, better small-model tool calling...
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you'd like it to work in the Web UI or MCP server.

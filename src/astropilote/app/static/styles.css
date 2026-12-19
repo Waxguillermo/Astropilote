@@ -1,12 +1,9 @@
 /* ============================================================================
-   AstroPilote · jbouniol/french-data-rag ("Alter-Ego") UI + Starfield Sky
-   Exact french-data-rag layout, proportions & spring physics over the
-   interactive 60fps AstroPilote starry night sky:
+   AstroPilote · Deep-Space Astronomy & Astrophotography Copilot UI
    - Breathing sky-blue nebula aura + interactive starfield canvas
-   - Floating prompt & vision studio card (border-radius: 26px)
-   - 3-mode spring segmented glider (Agent | RAG | Sky Vision)
-   - Borderless vertical suggestion rows with micro-hover slide
-   - Discreet expandable tool trace & sticky right-side Source Inspector
+   - Floating prompt & Sky Vision studio card
+   - 2-mode spring segmented control (Sky Copilot | Sky Vision)
+   - Red Night-Vision scotopic mode (#FF3B30 / #070000)
    ============================================================================ */
 
 :root {
@@ -183,7 +180,7 @@ body.is-thinking .ambient-glow {
 }
 
 /* ============================================================================
-   Floating Top Corner Pills (jbouniol/french-data-rag)
+   Floating Top Corner Pills
    ============================================================================ */
 .top-bar {
   padding: 20px 28px;
@@ -652,7 +649,7 @@ body.is-thinking .ambient-glow {
 }
 
 /* ============================================================================
-   Main Stage & Home Screen (jbouniol/french-data-rag)
+   Main Stage & Home Screen
    ============================================================================ */
 .stage-wrapper {
   flex: 1;
@@ -861,7 +858,7 @@ body.is-thinking .ambient-glow {
 }
 
 /* ============================================================================
-   Central Floating Prompt & Sky Vision Studio Card (jbouniol/french-data-rag)
+   Central Floating Prompt & Sky Vision Studio Card
    ============================================================================ */
 .prompt-card {
   position: relative;
@@ -1141,7 +1138,7 @@ body.is-thinking .ambient-glow {
 }
 
 /* ============================================================================
-   Sky Vision Studio inside Home Prompt Card (Alessandro's Vision Tool)
+   Sky Vision Studio inside Home Prompt Card
    ============================================================================ */
 .vision-studio {
   display: flex;
@@ -1315,6 +1312,10 @@ body.is-thinking .ambient-glow {
   box-shadow: 0 10px 28px -8px rgba(0, 0, 0, 0.55), inset 0 1px 2px rgba(0, 0, 0, 0.42);
 }
 
+.segmented-pill.two-way {
+  grid-template-columns: 1fr 1fr;
+}
+
 .segmented-pill.three-way {
   grid-template-columns: 1fr 1fr 1fr;
 }
@@ -1338,24 +1339,57 @@ body.is-thinking .ambient-glow {
   z-index: 0;
 }
 
+.segmented-pill.two-way::before {
+  width: calc(50% - 3.5px);
+}
+
 .segmented-pill.three-way::before {
   width: calc(33.3333% - 2.33px);
 }
 
-.segmented-pill.four-way::before {
-  width: calc(25% - 1.75px);
-}
-
-.segmented-pill.mode-rag::before {
+.segmented-pill.two-way.mode-vision::before {
   transform: translateX(100%);
 }
 
-.segmented-pill.mode-vision::before {
+.segmented-pill.three-way.mode-rag::before {
+  transform: translateX(100%);
+}
+
+.segmented-pill.three-way.mode-vision::before {
   transform: translateX(200%);
 }
 
-.segmented-pill.mode-observatory::before {
-  transform: translateX(300%);
+.ollama-picker-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.api-input-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.api-compat-details {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 8px;
+}
+
+.api-compat-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+button.vision-dropzone {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
 }
 
 .segmented-pill.mini {
@@ -1405,7 +1439,6 @@ body.is-thinking .ambient-glow {
 
 /* ============================================================================
    Borderless Suggestion Rows with Staggered Entrance & Micro-Hover
-   (Exact jbouniol/french-data-rag vertical list)
    ============================================================================ */
 .suggestions-list {
   display: flex;
@@ -1481,7 +1514,7 @@ body.is-thinking .ambient-glow {
 }
 
 /* ============================================================================
-   Conversation & Vision Analysis View (jbouniol/french-data-rag)
+   Conversation & Vision Analysis View
    ============================================================================ */
 .chat-view {
   padding: 12px 0 36px;
@@ -2324,7 +2357,7 @@ body.is-thinking .ambient-glow {
 }
 
 /* ============================================================================
-   Sky Vision Showcase Card (Alessandro's Annotated Overlay + Objects Table)
+   Sky Vision Showcase Card
    ============================================================================ */
 .vision-showcase-card {
   display: flex;
@@ -4147,4 +4180,649 @@ html.red-night .obs-gate-btn.approve {
   .hero-blue {
     animation: none !important;
   }
+}
+
+
+/* ============================================================================
+   Google Material 3 Dark Theme (Gemini / AI Studio / Search Dark Inspired)
+   ============================================================================ */
+:root {
+  --bg-base: #131314;
+  --bg-page: #131314;
+  --bg-card: #1e1f20;
+  --card-bg: #1e1f20;
+  --card-solid: #1e1f20;
+  --card-elevated: #282a2c;
+  --glass-popover: #1e1f20;
+  --bg-surface-hover: #282a2c;
+  --card-subtle: #282a2c;
+  --border-card: #3c4043;
+  --border-subtle: rgba(232, 234, 237, 0.12);
+  --specular-inset: none;
+  --text-main: #e3e3e3;
+  --text-secondary: #c4c7c5;
+  --text-muted: #8e918f;
+  --blue: #8ab4f8;
+  --blue-dark: #8ab4f8;
+  --blue-filled: #a8c7fa;
+  --blue-on-filled: #062e6f;
+  --blue-hover: #d3e3fd;
+  --blue-pill: rgba(138, 180, 248, 0.14);
+  --green: #81c995;
+  --red: #f28b82;
+  --amber: #fdd663;
+}
+
+html.red-night {
+  --bg-base: #070000;
+  --bg-page: #070000;
+  --bg-card: #140303;
+  --card-bg: #140303;
+  --card-solid: #140303;
+  --card-elevated: #220606;
+  --glass-popover: #140303;
+  --bg-surface-hover: #220606;
+  --card-subtle: #200505;
+  --border-card: rgba(255, 69, 58, 0.34);
+  --border-subtle: rgba(255, 69, 58, 0.18);
+  --text-main: #ff6961;
+  --text-secondary: #d94840;
+  --text-muted: #99302a;
+  --blue: #ff453a;
+  --blue-filled: #ff453a;
+  --blue-on-filled: #070000;
+  --blue-hover: #ff6961;
+  --blue-pill: rgba(255, 69, 58, 0.16);
+  --green: #ff453a;
+  --red: #ff453a;
+  --amber: #ff6b4a;
+}
+
+body {
+  background: var(--bg-page);
+  color: var(--text-main);
+}
+
+#space-canvas {
+  opacity: 0.22;
+}
+
+.ambient-glow {
+  display: none;
+}
+
+/* Flat Google App Bar (no Apple frosted floating pills) */
+.top-bar {
+  padding: 12px 20px;
+}
+
+.corner-brand-pill {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-radius: 8px;
+  padding: 6px 10px;
+  gap: 9px;
+}
+
+.corner-brand-pill:hover {
+  background: rgba(232, 234, 237, 0.08);
+  border-color: transparent;
+  transform: none;
+  box-shadow: none;
+}
+
+.corner-brand-pill .brand-name {
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  color: var(--text-main);
+}
+
+.corner-brand-pill .brand-blue {
+  color: var(--blue);
+}
+
+/* Material 3 Outlined Chips for top bar metadata & model selector */
+.floating-pill {
+  background: transparent;
+  border: 1px solid var(--border-card);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-radius: 8px;
+  height: 34px;
+  padding: 0 12px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-main);
+}
+
+.floating-pill:hover {
+  background: var(--bg-surface-hover);
+  border-color: #5f6368;
+  transform: none;
+  box-shadow: none;
+}
+
+/* Flat Material 3 Icon Buttons with circular state-layer hover */
+.floating-icon-pill {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: var(--text-secondary);
+}
+
+.floating-icon-pill:hover {
+  background: rgba(232, 234, 237, 0.08);
+  color: var(--text-main);
+  border-color: transparent;
+  transform: none;
+  box-shadow: none;
+}
+
+html.red-night #red-night-btn {
+  background: var(--blue-pill);
+  color: var(--blue);
+}
+
+.status-dot-clean {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+  flex-shrink: 0;
+}
+
+.status-dot-clean.offline {
+  background: var(--text-muted);
+}
+
+/* Hero Typography (Google Gemini / Search style) */
+.title-row {
+  margin-bottom: 22px;
+}
+
+.hero-title {
+  font-size: clamp(1.75rem, 3vw, 2.25rem);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--text-main);
+}
+
+/* Google Gemini / AI Studio Prompt Composer */
+.prompt-card {
+  border-radius: 24px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding: 16px 18px 12px 20px;
+}
+
+.prompt-card:focus-within {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 1px var(--blue);
+}
+
+.prompt-card textarea {
+  color: var(--text-main);
+}
+
+.prompt-card textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.rig-ghost-btn,
+.subtle-tool-btn {
+  border-radius: 8px;
+  background: transparent;
+  border: 1px solid var(--border-card);
+  color: var(--text-secondary);
+  font-weight: 500;
+  height: 32px;
+  padding: 0 11px;
+  box-shadow: none;
+}
+
+.rig-ghost-btn:hover,
+.subtle-tool-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-main);
+  border-color: #5f6368;
+}
+
+.rig-ghost-btn.has-rig {
+  background: var(--blue-pill);
+  border-color: transparent;
+  color: var(--blue-hover);
+}
+
+/* Google Material 3 Primary Tonal Send Button */
+.send-circle-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--blue-filled);
+  color: var(--blue-on-filled);
+  border: none;
+  box-shadow: none;
+}
+
+.send-circle-btn:hover {
+  background: var(--blue-hover);
+  transform: none;
+  box-shadow: none;
+}
+
+/* Google Material 3 Underlined Mode Tabs (replaces Apple iOS segmented pill) */
+.center-segmented-wrap {
+  margin-top: 18px;
+}
+
+.g-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--border-card);
+}
+
+.g-mode-tab {
+  position: relative;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  font-weight: 500;
+  padding: 10px 20px;
+  border-radius: 8px 8px 0 0;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.g-mode-tab:hover {
+  color: var(--text-main);
+  background: rgba(232, 234, 237, 0.05);
+}
+
+.g-mode-tab.active {
+  color: var(--blue);
+}
+
+.g-mode-tab.active::after {
+  content: "";
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: -1px;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--blue);
+}
+
+/* Flat Material 3 Mode Buttons in Chat Bottom Dock */
+.g-dock-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.g-dock-tab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.g-dock-tab:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-main);
+}
+
+.g-dock-tab.active {
+  background: var(--blue-pill);
+  color: var(--blue-hover);
+}
+
+/* Google Gemini / AI Studio 2x2 Suggestion Cards */
+.suggestions-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.suggestion-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--bg-card);
+  border: 1px solid rgba(232, 234, 237, 0.09);
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--text-main);
+  text-align: left;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.suggestion-row:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-card);
+  color: var(--text-main);
+  transform: none;
+}
+
+.suggestion-meta {
+  font-size: 0.76rem;
+  font-weight: 400;
+  color: var(--text-muted);
+  white-space: normal;
+}
+
+@media (max-width: 680px) {
+  .suggestions-list {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Material 3 Surfaces for Popovers, Dialogs, Source Panel & Chat Cards */
+.api-popover,
+.history-popover,
+.lightbox-modal,
+.source-panel,
+.turn-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.turn-card {
+  border-radius: 16px;
+  box-shadow: none;
+}
+
+.bottom-dock .prompt-card,
+.prompt-card.compact {
+  background: var(--bg-card);
+}
+
+.cite-btn {
+  background: var(--blue-pill);
+  color: var(--blue-hover);
+  border: 1px solid rgba(138, 180, 248, 0.28);
+  border-radius: 6px;
+}
+
+.cite-btn:hover {
+  background: var(--blue-filled);
+  color: var(--blue-on-filled);
+}
+
+.user-bubble {
+  background: var(--bg-surface-hover);
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px 18px 4px 18px;
+  color: var(--text-main);
+}
+
+/* Universal LLM Provider & API Key Popover */
+.api-popover {
+  width: 348px;
+  padding: 16px;
+  border-radius: 12px;
+}
+
+.api-popover-heading {
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--text-main);
+}
+
+.llm-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.llm-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 10px;
+}
+
+.llm-form-stack .llm-form-field {
+  margin-top: 0;
+}
+
+.llm-field-label {
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.api-popover .api-key-input {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 8px;
+  padding: 8px 11px;
+  font-size: 0.8rem;
+  background: var(--bg-page);
+  border: 1px solid var(--border-card);
+  color: var(--text-main);
+}
+
+.api-popover .api-key-input:focus {
+  border-color: var(--blue);
+  outline: none;
+}
+
+.llm-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.llm-save-feedback {
+  font-size: 0.75rem;
+  color: var(--green);
+}
+
+.llm-save-feedback.is-error,
+.llm-save-feedback.error {
+  color: var(--red);
+}
+
+/* Material 3 Filled & Outlined Buttons across the entire app */
+.api-save-btn,
+.vision-run-btn,
+.eq-done-btn,
+.vision-act-btn.primary {
+  border-radius: 20px;
+  background: var(--blue-filled);
+  color: var(--blue-on-filled);
+  border: none;
+  font-weight: 500;
+  padding: 8px 18px;
+  box-shadow: none;
+}
+
+.api-save-btn:hover,
+.vision-run-btn:hover,
+.eq-done-btn:hover,
+.vision-act-btn.primary:hover {
+  background: var(--blue-hover);
+  color: var(--blue-on-filled);
+  transform: none;
+}
+
+.corpus-tab,
+.vision-act-btn,
+.obs-panel-act,
+.corpus-inspect-btn,
+.g-outlined-btn,
+.src-pill {
+  border-radius: 8px;
+  background: transparent;
+  border: 1px solid var(--border-card);
+  color: var(--text-main);
+  box-shadow: none;
+  font-weight: 500;
+}
+
+.g-outlined-btn {
+  padding: 8px 18px;
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.corpus-tab:hover,
+.vision-act-btn:hover,
+.obs-panel-act:hover,
+.corpus-inspect-btn:hover,
+.g-outlined-btn:hover,
+.src-pill:hover {
+  background: var(--bg-surface-hover);
+  border-color: #5f6368;
+  color: var(--text-main);
+  transform: none;
+  box-shadow: none;
+}
+
+.corpus-tab.active,
+.vision-toggle-btn.active,
+.src-pill.active {
+  background: var(--blue-pill);
+  border-color: transparent;
+  color: var(--blue-hover);
+}
+
+/* OpenNGC Catalog Explorer Modal: Uniform Sans Typography */
+#corpus-dialog,
+#corpus-dialog .lightbox-badge,
+.corpus-tab,
+.corpus-search-input,
+.corpus-results-meta,
+.corpus-doc-id,
+.corpus-meta-line,
+.corpus-wiki-link,
+.corpus-inspect-btn {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.corpus-search-input {
+  background: var(--bg-page);
+  border: 1px solid var(--border-card);
+  border-radius: 10px;
+  color: var(--text-main);
+  font-size: 0.88rem;
+}
+
+.corpus-search-input:focus {
+  border-color: var(--blue);
+  outline: none;
+}
+
+.corpus-doc-id {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.corpus-meta-line {
+  font-size: 0.78rem;
+}
+
+.corpus-results-meta {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-top: 8px;
+}
+
+.corpus-card {
+  background: var(--bg-page);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+}
+
+.corpus-card:hover {
+  border-color: var(--border-card);
+}
+
+.corpus-load-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 18px 0 6px;
+}
+
+.vision-drop-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: var(--blue-pill);
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.vision-dropzone {
+  background: var(--bg-page);
+  border: 1px dashed var(--border-card);
+  border-radius: 14px;
+}
+
+.vision-dropzone:hover {
+  border-color: var(--blue);
+  background: rgba(138, 180, 248, 0.05);
+}
+
+.vision-field input {
+  background: var(--bg-page);
+  border: 1px solid var(--border-card);
+  border-radius: 8px;
+  color: var(--text-main);
+}
+
+.vision-view-toggle {
+  background: var(--bg-page);
+  border: 1px solid var(--border-card);
+  border-radius: 8px;
+}
+
+.vision-hud-strip {
+  background: var(--bg-page);
+  color: var(--text-secondary);
+}
+
+.vision-hud-pill {
+  color: var(--blue);
 }

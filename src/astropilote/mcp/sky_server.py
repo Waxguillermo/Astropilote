@@ -145,6 +145,11 @@ def visibility(
     )
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Run the standalone read-only AstroPilote MCP server over stdio."""
     setup_tracing()
     mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

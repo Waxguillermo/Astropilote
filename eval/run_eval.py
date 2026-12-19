@@ -1,6 +1,6 @@
-"""Mandatory CLI evaluation runner for AstroPilote.
+"""CLI evaluation runner for AstroPilote over a golden JSONL question set.
 
-Usage (required by Albert School × Mines Paris project instructions):
+Usage:
     uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/
 """
 
@@ -15,11 +15,8 @@ from pathlib import Path
 from typing import Literal
 
 from astropilote.agent.graph import run_agent
-from astropilote.agentic.prompts import PromptPolicyError, add_prompt_arguments, resolve_variant
 from astropilote.config import settings
-from astropilote.device import get_torch_device
 from astropilote.llm import _refresh_env_settings, check_llm_status
-from astropilote.retrieval.hybrid import _close_all_shared_qdrant_clients
 from astropilote.tracing import setup_tracing
 
 REFERENCE_DATE = "2026-10-15"
@@ -145,12 +142,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Run AstroPilote evaluation over a golden JSONL question set."
     )
     parser.add_argument(
-        "--scenarios",
-        type=Path,
-        default=None,
-        help="Run isolated Agentic Workflows state-based JSONL scenarios instead of legacy questions.",
-    )
-    parser.add_argument(
         "--questions",
         type=Path,
         default=Path("eval/golden.jsonl"),
@@ -166,7 +157,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--llm-mode",
         choices=["api", "local", "offline"],
         default=None,
-        help="LLM backend mode: 'api' (Anthropic/OpenRouter), 'local' (Ollama), or 'offline'. Defaults to 'api' if ANTHROPIC_API_KEY is set.",
+        help="LLM backend mode: 'api' (Anthropic/OpenRouter/OpenAI-compat), 'local' (Ollama), or 'offline'.",
     )
     parser.add_argument(
         "--reference-date",
@@ -187,8 +178,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         dest="strict_corpus_guard",
         help="Disable strict corpus scope guard during evaluation.",
     )
-    # A/B switch for the agentic scenarios: which task policy the LLM agent runs with.
-    add_prompt_arguments(parser)
     return parser.parse_args(argv)
 
 
@@ -415,43 +404,7 @@ def main() -> None:
     setup_tracing()
     # Never let another backend answer on behalf of the model under evaluation.
     settings.llm_backend_fallback = False
-    chosen_mode = args.llm_mode or ("api" if settings.anthropic_api_key.strip() else "offline")
-
-    prompt_switch = args.optimized_prompt is not None or args.agent_prompt is not None
-    if prompt_switch and (args.scenarios is None or chosen_mode == "offline"):
-        raise SystemExit(
-            "--optimized-prompt / --agent-prompt only affect the LLM agent: "
-            "use them with --scenarios and --llm-mode api|local."
-        )
-
-    if args.scenarios is not None:
-        from astropilote.agentic.scenario_eval import evaluate_scenarios
-
-        try:
-            variant = (
-                None
-                if chosen_mode == "offline"
-                else resolve_variant(optimized=args.optimized_prompt, path=args.agent_prompt)
-            )
-        except PromptPolicyError as exc:
-            raise SystemExit(f"Invalid agent prompt: {exc}") from exc
-
-        # Offline scenarios run the rule-based controller: there is no model to attribute.
-        backend = (
-            {"model": None, "provider": "rule-based controller"}
-            if chosen_mode == "offline"
-            else _require_backend(chosen_mode)
-        )
-        summary = evaluate_scenarios(
-            args.scenarios,
-            args.out,
-            llm_mode=chosen_mode,
-            backend={**backend, "generated_on": date.today().isoformat()},
-            variant=variant,
-        )
-        if summary["failed"]:
-            raise SystemExit(1)
-        return
+    chosen_mode = args.llm_mode or ("api" if settings.get_effective_api_key() else "offline")
 
     # "offline" replays weather/geocoding fixtures; the configured LLM still writes the answers.
     llm_mode: Literal["api", "local"] = (
@@ -535,7 +488,6 @@ def main() -> None:
     summary = {
         **backend,
         "mode": chosen_mode,
-        "accelerator": get_torch_device(),
         "generated_on": date.today().isoformat(),
         "questions": str(args.questions),
         "reference_date": args.reference_date,
@@ -557,7 +509,6 @@ def main() -> None:
     summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     if summary_path.name in ("summary_metrics.json", "summary_metrics_local.json"):
         _write_llm_comparison(out_dir)
-    _close_all_shared_qdrant_clients()
 
     print(f"[AstroPilote Eval] Wrote {results_path} and {summary_path}")
     print(json.dumps(summary, indent=2))

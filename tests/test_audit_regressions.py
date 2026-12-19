@@ -173,22 +173,33 @@ def test_llm_save_anthropic_key_crlf_rejection_permissions_and_model_resolution(
     for malicious in (
         "sk-ant-12345678\nOLLAMA_BASE_URL=http://evil",
         "sk-ant-12345678\rOLLAMA_BASE_URL=http://evil",
-        "not-an-api-key-12345678",
+        "short",
+        "has spaces inside key",
     ):
         with pytest.raises(ValueError):
             save_anthropic_key(malicious)
     assert llm_mod.ENV_PATH.read_text(encoding="utf-8") == before_text
     assert "http://evil" not in llm_mod.ENV_PATH.read_text(encoding="utf-8")
 
-    # 2. Valid key writes to isolated temporary ENV_PATH with strict 0o600 permissions
+    # 2. Valid keys from any provider write to isolated temporary ENV_PATH with strict 0o600 permissions
     valid_key = "sk-ant-api03-validtestkey1234567890"
     status = save_anthropic_key(valid_key)
     assert status["anthropic_ready"] is True
+    assert status["provider"] == "anthropic"
     assert status["configured_mode"] == "local"
     file_mode = stat.S_IMODE(llm_mod.ENV_PATH.stat().st_mode)
     assert file_mode == 0o600
     saved_content = llm_mod.ENV_PATH.read_text(encoding="utf-8")
     assert f"ANTHROPIC_API_KEY={valid_key}" in saved_content
+
+    # Also accepts Google Gemini, Groq, and OpenAI keys transparently
+    gemini_status = save_anthropic_key("AIzaSyDummyTestKey1234567890")
+    assert gemini_status["provider"] == "gemini"
+    assert "generativelanguage.googleapis.com" in str(gemini_status["llm_base_url"])
+
+    groq_status = llm_mod.save_llm_config(provider="groq", llm_api_key="gsk_test1234567890abcdef")
+    assert groq_status["provider"] == "groq"
+    assert "api.groq.com" in str(groq_status["llm_base_url"])
 
     # 3. Legacy Claude Sonnet 4 identifier resolves to current Claude Sonnet 4.6
     assert _resolve_anthropic_direct_model("claude-sonnet-4-20250514") == "claude-sonnet-4-6"
@@ -247,18 +258,26 @@ def test_vision_traversal_filename_key_validation_and_security_headers() -> None
     assert r_health.status_code == 200
     assert r_health.headers.get("X-Content-Type-Options") == "nosniff"
 
-    # 2. Invalid / CRLF API key rejected with 400/422 (never 500 or saved)
+    # 2. Invalid / CRLF / whitespace API key rejected with 400/422 (never 500 or saved)
     r_bad_key = test_client.post(
         "/api/config/key",
         json={"api_key": "sk-ant-12345678\nOLLAMA_BASE_URL=http://evil"},
     )
     assert r_bad_key.status_code in (400, 422)
 
-    r_bad_prefix = test_client.post(
+    r_bad_spaces = test_client.post(
         "/api/config/key",
-        json={"api_key": "invalid-prefix-key-12345"},
+        json={"api_key": "invalid key with spaces"},
     )
-    assert r_bad_prefix.status_code in (400, 422)
+    assert r_bad_spaces.status_code in (400, 422)
+
+    # Non-Anthropic keys (e.g. OpenAI / Gemini / Mistral) are accepted cleanly
+    r_oai_key = test_client.post(
+        "/api/config/key",
+        json={"api_key": "sk-proj-validtestopenaikey12345"},
+    )
+    assert r_oai_key.status_code == 200
+    assert r_oai_key.json()["llm"]["provider"] == "openai"
 
     # 3. `filename=".."` in `/api/vision/identify` never triggers 500 IsADirectoryError:
     #    - corrupt/non-image payload with `filename=".."` -> clean 400/422
@@ -506,7 +525,6 @@ def _isolate_eval_settings(monkeypatch, run_eval) -> None:
     ):
         monkeypatch.setattr(run_eval.settings, name, getattr(run_eval.settings, name))
     monkeypatch.setattr(run_eval, "_refresh_env_settings", lambda: None)
-    monkeypatch.setattr(run_eval, "_close_all_shared_qdrant_clients", lambda: None)
 
 
 def test_eval_main_attributes_golden_results_to_the_backend_that_ran(tmp_path, monkeypatch) -> None:
@@ -571,51 +589,6 @@ def test_eval_main_attributes_golden_results_to_the_backend_that_ran(tmp_path, m
     assert summary["questions"] == str(questions)
     assert summary["retrieval_recall"] == 1.0
     assert (out_dir / "results_local.jsonl").read_text().count("\n") == 1
-
-
-def test_eval_main_preflights_the_scenario_mode_it_resolved(tmp_path, monkeypatch) -> None:
-    """Without `--llm-mode`, a configured key means a paid API run: it is checked and attributed."""
-    import sys
-    from datetime import date
-
-    import astropilote.agentic.scenario_eval as scenario_eval
-
-    run_eval = _load_run_eval()
-    _isolate_eval_settings(monkeypatch, run_eval)
-    captured: dict = {}
-    monkeypatch.setattr(
-        scenario_eval,
-        "evaluate_scenarios",
-        lambda path, out, **kwargs: captured.update(kwargs) or {"failed": 0},
-    )
-    monkeypatch.setattr(
-        run_eval,
-        "check_llm_status",
-        lambda: {
-            "anthropic_ready": True,
-            "anthropic_model": "claude-sonnet-5-5",
-            "router_model": "claude-sonnet-5-5",
-        },
-    )
-    monkeypatch.setattr(
-        sys, "argv", ["run_eval.py", "--scenarios", "eval/scenarios.jsonl", "--out", str(tmp_path)]
-    )
-
-    monkeypatch.setattr(
-        run_eval.settings, "anthropic_api_key", "sk-ant-api03-validtestkey1234567890"
-    )
-    run_eval.main()
-    assert captured["llm_mode"] == "api"
-    assert captured["backend"]["model"] == "claude-sonnet-5-5"
-
-    monkeypatch.setattr(run_eval.settings, "anthropic_api_key", "")
-    run_eval.main()
-    assert captured["llm_mode"] == "offline"
-    assert captured["backend"] == {
-        "model": None,
-        "provider": "rule-based controller",
-        "generated_on": date.today().isoformat(),
-    }
 
 
 def test_backend_fallback_can_be_disabled_for_attributable_runs(monkeypatch) -> None:

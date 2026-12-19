@@ -793,3 +793,84 @@ def build_guide_targets() -> list[CatalogTarget]:
         )
         for suffix, title, wiki_title, extra in OBSERVING_GUIDES
     ]
+
+
+def build_full_openngc_records(raw_dir: Path) -> list[dict]:
+    """Parse all valid OpenNGC + addendum objects (~13,000+ DSOs) with coordinates into flat dicts."""
+    rows = download_openngc_csvs(raw_dir)
+    records: list[dict] = []
+    seen_ids: set[str] = set()
+
+    for row in rows:
+        name = (row.get("Name") or "").strip()
+        if not name or name in seen_ids:
+            continue
+        obj_type_code = (row.get("Type") or "").strip()
+        if obj_type_code in ("NonEx", "Dup", ""):
+            continue
+        ra_deg = parse_ra_to_deg(row.get("RA", ""))
+        dec_deg = parse_dec_to_deg(row.get("Dec", ""))
+        if ra_deg is None or dec_deg is None:
+            continue
+
+        obj_type = OPENNGC_TYPE_MAP.get(obj_type_code, "deep_sky_object")
+        raw_const = (row.get("Const") or "UNK").strip().upper()
+        const = "SER" if raw_const in ("SE1", "SE2") else raw_const
+        vmag = _parse_float(row.get("V-Mag", "")) or _parse_float(row.get("B-Mag", ""))
+        surf_br = _parse_float(row.get("SurfBr", ""))
+        maj_ax = _parse_float(row.get("MajAx", ""))
+        min_ax = _parse_float(row.get("MinAx", ""))
+        common_names = [c.strip() for c in (row.get("Common names") or "").split(",") if c.strip()]
+        primary_common = common_names[0] if common_names else ""
+        messier_raw = (row.get("M") or "").strip()
+
+        if messier_raw.isdigit() and 1 <= int(messier_raw) <= 110:
+            m_num = int(messier_raw)
+            doc_id = f"M{m_num:03d}"
+            catalog = "Messier"
+            title = (
+                f"{primary_common} (Messier {m_num})"
+                if primary_common
+                else f"Messier {m_num} ({name})"
+            )
+            aliases = [doc_id, f"M{m_num}", name, *common_names]
+        else:
+            doc_id = name
+            catalog = "OpenNGC"
+            if name.startswith("NGC"):
+                num = name[3:].lstrip("0") or "0"
+                formatted = f"NGC {num}"
+            elif name.startswith("IC"):
+                num = name[2:].lstrip("0") or "0"
+                formatted = f"IC {num}"
+            else:
+                formatted = name
+            title = f"{primary_common} ({formatted})" if primary_common else formatted
+            aliases = [name, formatted, *common_names]
+
+        if doc_id in seen_ids:
+            continue
+        seen_ids.add(doc_id)
+        dedup_aliases = list(dict.fromkeys(a for a in aliases if a))
+        records.append(
+            {
+                "doc_id": doc_id,
+                "title": title,
+                "catalog": catalog,
+                "metadata": {
+                    "doc_id": doc_id,
+                    "catalog": catalog,
+                    "object_type": obj_type,
+                    "constellation": const,
+                    "ra_deg": ra_deg,
+                    "dec_deg": dec_deg,
+                    "magnitude": vmag,
+                    "surface_brightness": surf_br,
+                    "size_major_arcmin": maj_ax,
+                    "size_minor_arcmin": min_ax,
+                    "narrowband_friendly": obj_type in NARROWBAND_TYPES,
+                    "aliases": dedup_aliases,
+                },
+            }
+        )
+    return records

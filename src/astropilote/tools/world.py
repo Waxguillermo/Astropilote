@@ -9,19 +9,19 @@ import re
 import threading
 import time
 import unicodedata
+from collections import OrderedDict
 from datetime import date, timedelta
 from functools import lru_cache
-from pathlib import Path
 
 import httpx
 
 from astropilote import __version__
-from astropilote.config import settings
+from astropilote.config import PROJECT_ROOT, settings
 
-FIXTURES_PATH = Path(__file__).resolve().parents[3] / "eval" / "fixtures" / "world_fixtures.json"
+FIXTURES_PATH = PROJECT_ROOT / "eval" / "fixtures" / "world_fixtures.json"
 USER_AGENT = (
     f"AstroPilote/{__version__} (+https://github.com/Waxguillermo/Astropilote; "
-    "academic astronomy RAG & night planner)"
+    "open-source astronomy & astrophotography session planner)"
 )
 
 _COORD_PAIR_RE = re.compile(
@@ -36,7 +36,8 @@ _last_nominatim_ts: float = 0.0
 _NOMINATIM_MIN_INTERVAL_S = 1.05
 
 _WEATHER_TTL_SECONDS = 15.0 * 60.0
-_weather_cache: dict[tuple[float, float, str, int], tuple[float, dict]] = {}
+_WEATHER_CACHE_MAX_SIZE = 256
+_weather_cache: OrderedDict[tuple[float, float, str, int], tuple[float, dict]] = OrderedDict()
 _weather_cache_lock = threading.Lock()
 
 
@@ -239,11 +240,15 @@ def geocode(place_name: str) -> dict:
                 "lon": round(float(top["lon"]), 4),
                 "source": "nominatim",
             }
-    except (httpx.HTTPError, OSError, ValueError, KeyError) as exc:
+    except (httpx.HTTPError, OSError, ValueError, KeyError):
         fallback_hit = _lookup_fixture_location(raw)
         if fallback_hit is not None:
             return {**fallback_hit, "source": "fixture_fallback"}
-        return {"found": False, "place_name": place_name, "message": f"Geocoding error: {exc}"}
+        return {
+            "found": False,
+            "place_name": place_name,
+            "message": "Geocoding service temporarily unavailable.",
+        }
 
     return {"found": False, "place_name": place_name, "message": "Location not found."}
 
@@ -255,6 +260,11 @@ def _summarize_single_night_hourly(
     precips: list[float | None],
     winds: list[float | None],
     humidities: list[float | None],
+    temperatures: list[float | None] | None = None,
+    dew_points: list[float | None] | None = None,
+    clouds_low: list[float | None] | None = None,
+    clouds_mid: list[float | None] | None = None,
+    clouds_high: list[float | None] | None = None,
 ) -> dict:
     """Aggregate Open-Meteo local hourly forecasts across the astronomical night (`20:00` -> `05:00`)."""
     d_iso = d.isoformat()
@@ -263,6 +273,11 @@ def _summarize_single_night_hourly(
     evening_idx: list[int] = []
     late_idx: list[int] = []
     night_slots: list[tuple[str, float, float, float, float]] = []
+    temp_vals: list[float] = []
+    dew_vals: list[float] = []
+    low_vals: list[float] = []
+    mid_vals: list[float] = []
+    high_vals: list[float] = []
 
     for idx, ts in enumerate(times):
         if len(ts) < 13:
@@ -282,6 +297,16 @@ def _summarize_single_night_hourly(
             if idx < len(humidities) and humidities[idx] is not None
             else 70.0
         )
+        if temperatures and idx < len(temperatures) and temperatures[idx] is not None:
+            temp_vals.append(float(temperatures[idx]))
+        if dew_points and idx < len(dew_points) and dew_points[idx] is not None:
+            dew_vals.append(float(dew_points[idx]))
+        if clouds_low and idx < len(clouds_low) and clouds_low[idx] is not None:
+            low_vals.append(float(clouds_low[idx]))
+        if clouds_mid and idx < len(clouds_mid) and clouds_mid[idx] is not None:
+            mid_vals.append(float(clouds_mid[idx]))
+        if clouds_high and idx < len(clouds_high) and clouds_high[idx] is not None:
+            high_vals.append(float(clouds_high[idx]))
 
         if is_evening:
             evening_idx.append(len(night_slots))
@@ -312,6 +337,28 @@ def _summarize_single_night_hourly(
     avg_wind = round(sum(s[3] for s in night_slots) / len(night_slots), 1)
     avg_hum = int(round(sum(s[4] for s in night_slots) / len(night_slots)))
 
+    avg_temp = round(sum(temp_vals) / len(temp_vals), 1) if temp_vals else None
+    avg_dew = round(sum(dew_vals) / len(dew_vals), 1) if dew_vals else None
+    dew_margin = (
+        round(avg_temp - avg_dew, 1) if (avg_temp is not None and avg_dew is not None) else None
+    )
+    if dew_margin is None:
+        dew_risk: str | None = None
+    elif dew_margin <= 2.0:
+        dew_risk = "high"
+    elif dew_margin <= 4.0:
+        dew_risk = "moderate"
+    else:
+        dew_risk = "low"
+
+    cloud_layers: dict[str, int] | None = None
+    if low_vals or mid_vals or high_vals:
+        cloud_layers = {
+            "low": int(round(sum(low_vals) / len(low_vals))) if low_vals else 0,
+            "mid": int(round(sum(mid_vals) / len(mid_vals))) if mid_vals else 0,
+            "high": int(round(sum(high_vals) / len(high_vals))) if high_vals else 0,
+        }
+
     clear_slot_hours = [s[0] for s in night_slots if s[1] <= 35.0 and s[2] <= 25.0]
     clear_hours = len(clear_slot_hours)
     if clear_slot_hours:
@@ -330,12 +377,17 @@ def _summarize_single_night_hourly(
         transparency = "poor"
 
     win_note = f", clearest {best_clear_window}" if best_clear_window else ""
+    dew_note = (
+        f", temp {avg_temp}°C / dew {avg_dew}°C (margin {dew_margin}°C, {dew_risk} dew risk)"
+        if dew_margin is not None
+        else ""
+    )
     summary = (
         f"{d.strftime('%a %Y-%m-%d')}: {avg_cloud}% night clouds "
         f"(evening {eve_cloud}%, late-night {late_cloud}%, {clear_hours}/{len(night_slots)}h clear{win_note}), "
-        f"max precip {max_precip}%, wind {avg_wind} km/h, humidity {avg_hum}%."
+        f"max precip {max_precip}%, wind {avg_wind} km/h, humidity {avg_hum}%{dew_note}."
     )
-    return {
+    result = {
         "available": True,
         "date": d_iso,
         "weekday": d.strftime("%A"),
@@ -352,6 +404,16 @@ def _summarize_single_night_hourly(
         "summary": summary,
         "source": "open-meteo",
     }
+    if avg_temp is not None:
+        result["temperature_c"] = avg_temp
+    if avg_dew is not None:
+        result["dew_point_c"] = avg_dew
+    if dew_margin is not None:
+        result["dew_margin_c"] = dew_margin
+        result["dew_risk"] = dew_risk
+    if cloud_layers is not None:
+        result["cloud_layers_pct"] = cloud_layers
+    return result
 
 
 def weather(
@@ -441,6 +503,7 @@ def weather(
     with _weather_cache_lock:
         cached_item = _weather_cache.get(cache_key)
         if cached_item is not None and (now_mono - cached_item[0]) < _WEATHER_TTL_SECONDS:
+            _weather_cache.move_to_end(cache_key)
             hit = copy.deepcopy(cached_item[1])
             hit["lat"] = lat
             hit["lon"] = lon
@@ -453,7 +516,11 @@ def weather(
             params={
                 "latitude": lat,
                 "longitude": lon,
-                "hourly": "cloud_cover,precipitation_probability,wind_speed_10m,relative_humidity_2m",
+                "hourly": (
+                    "cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,"
+                    "precipitation_probability,wind_speed_10m,relative_humidity_2m,"
+                    "temperature_2m,dew_point_2m"
+                ),
                 "timezone": "auto",
                 "start_date": start_d.isoformat(),
                 "end_date": fetch_end_d.isoformat(),
@@ -466,11 +533,28 @@ def weather(
         precips = hourly.get("precipitation_probability", [])
         winds = hourly.get("wind_speed_10m", [])
         humidities = hourly.get("relative_humidity_2m", [])
+        temperatures = hourly.get("temperature_2m")
+        dew_points = hourly.get("dew_point_2m")
+        clouds_low = hourly.get("cloud_cover_low")
+        clouds_mid = hourly.get("cloud_cover_mid")
+        clouds_high = hourly.get("cloud_cover_high")
 
         daily_results = []
         for offset in range(effective_span):
             cur_d = start_d + timedelta(days=offset)
-            entry = _summarize_single_night_hourly(cur_d, times, clouds, precips, winds, humidities)
+            entry = _summarize_single_night_hourly(
+                cur_d,
+                times,
+                clouds,
+                precips,
+                winds,
+                humidities,
+                temperatures=temperatures,
+                dew_points=dew_points,
+                clouds_low=clouds_low,
+                clouds_mid=clouds_mid,
+                clouds_high=clouds_high,
+            )
             entry["lat"] = lat
             entry["lon"] = lon
             daily_results.append(entry)
@@ -486,21 +570,22 @@ def weather(
             }
 
         with _weather_cache_lock:
-            if len(_weather_cache) >= 256:
-                cutoff = time.monotonic() - _WEATHER_TTL_SECONDS
-                expired = [k for k, (ts, _) in _weather_cache.items() if ts < cutoff]
-                for k in expired:
-                    _weather_cache.pop(k, None)
+            cutoff = time.monotonic() - _WEATHER_TTL_SECONDS
+            expired = [k for k, (ts, _) in _weather_cache.items() if ts < cutoff]
+            for k in expired:
+                _weather_cache.pop(k, None)
+            while len(_weather_cache) >= _WEATHER_CACHE_MAX_SIZE:
+                _weather_cache.popitem(last=False)
             _weather_cache[cache_key] = (time.monotonic(), copy.deepcopy(result))
 
         return result
-    except (httpx.HTTPError, ValueError, KeyError) as exc:
+    except (httpx.HTTPError, ValueError, KeyError):
         return {
             "available": False,
             "date": clean_date,
             "lat": lat,
             "lon": lon,
-            "reason": f"Live meteorological forecast service unavailable: {exc}",
+            "reason": "Live meteorological forecast service temporarily unavailable.",
             "source": "error",
         }
 

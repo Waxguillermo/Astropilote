@@ -1,21 +1,21 @@
-"""Unit and API tests for field-ready `.ics` calendar and N.I.N.A. `.csv` session exports."""
+"""Unit and API tests for field-ready `.ics` calendar, N.I.N.A. `.csv`, and Stellarium `.json` exports."""
 
 from __future__ import annotations
 
 import csv
 import io
+import json
 from datetime import date
 
-import pytest
 from fastapi.testclient import TestClient
 
 from astropilote.app.main import app
 from astropilote.export import (
     deg_to_dms,
     deg_to_hms,
-    export_booking_ics,
     export_plan_csv,
     export_plan_ics,
+    export_plan_stellarium,
     safe_download_filename,
 )
 
@@ -73,7 +73,7 @@ def test_export_plan_csv_enriches_catalog_coordinates_and_sanitizes_formulas() -
     assert parsed[1]["Dec"].startswith("-05° 23'")
 
 
-def test_export_endpoints_tolerate_malformed_night_weather_and_reject_nonfinite() -> None:
+def test_export_endpoints_tolerate_malformed_night_weather() -> None:
     r_weird = client.post(
         "/api/export/session",
         json={
@@ -86,16 +86,6 @@ def test_export_endpoints_tolerate_malformed_night_weather_and_reject_nonfinite(
     )
     assert r_weird.status_code == 200
     assert "BEGIN:VCALENDAR" in r_weird.text
-
-    r_inf = client.post(
-        "/api/export/booking",
-        content=(
-            '{"booking_id":"BK-1","telescope_name":"CDK","start_utc":"2026-11-17T20:00:00Z",'
-            '"end_utc":"2026-11-17T22:00:00Z","aperture_mm":Infinity}'
-        ),
-        headers={"Content-Type": "application/json"},
-    )
-    assert r_inf.status_code == 400
 
 
 def test_export_plan_ics_handles_midnight_rollover_and_rfc5545_escaping() -> None:
@@ -112,7 +102,7 @@ def test_export_plan_ics_handles_midnight_rollover_and_rfc5545_escaping() -> Non
             }
         ],
         obs_date=date(2026, 11, 17),
-        location_name="Lyon, France",
+        location_name="Denver, CO",
         tz_name="Europe/Paris",
         night={"moon_illumination_pct": 18.0},
         weather={"available": True, "cloud_cover_pct": 10.0},
@@ -120,45 +110,36 @@ def test_export_plan_ics_handles_midnight_rollover_and_rfc5545_escaping() -> Non
     assert "\r\n" in ics
     assert ics.startswith("BEGIN:VCALENDAR\r\n")
     assert ics.endswith("END:VCALENDAR\r\n")
-    # 2026-11-17 23:30 CET (UTC+1) -> 22:30Z; 01:30 CET next day -> 00:30Z on 2026-11-18
     assert "DTSTART:20261117T223000Z" in ics
     assert "DTEND:20261118T003000Z" in ics
     assert r"SUMMARY:Observe Orion Nebula\; Core\, Trap (M042)" in ics
-    assert r"LOCATION:Lyon\, France" in ics
+    assert r"LOCATION:Denver\, CO" in ics
     assert "Moon: 18%" in ics
     assert "Clouds: 10%" in ics
 
 
-def test_export_booking_ics_validates_window_and_formats_event() -> None:
-    ics = export_booking_ics(
-        booking_id="BK-001",
-        telescope_name="Planewave CDK 14",
-        aperture_mm=356,
-        start_utc="2026-11-17T20:00:00Z",
-        end_utc="2026-11-17T22:00:00Z",
-        site="Lyon Observatory",
-        price_cents=4500,
+def test_export_plan_stellarium_formats_v2_observing_list() -> None:
+    raw = export_plan_stellarium(
+        [{"object_id": "M031", "name": "Andromeda Galaxy", "imaging_notes": "Wide-field APO"}],
+        obs_date=date(2026, 11, 17),
+        location_name="Denver, CO",
     )
-    assert "DTSTART:20261117T200000Z" in ics
-    assert "DTEND:20261117T220000Z" in ics
-    assert "SUMMARY:Telescope Session · Planewave CDK 14 (356mm) (BK-001)" in ics
-    assert "€45" in ics
-
-    with pytest.raises(ValueError, match="after start_utc"):
-        export_booking_ics(
-            booking_id="BK-BAD",
-            telescope_name="Planewave CDK 14",
-            start_utc="2026-11-17T22:00:00Z",
-            end_utc="2026-11-17T20:00:00Z",
-        )
+    parsed = json.loads(raw)
+    assert parsed["version"] == "2.0"
+    lists = list(parsed["lists"].values())
+    assert len(lists) == 1
+    obj = lists[0]["objects"][0]
+    assert obj["designation"] == "M031"
+    assert obj["ra"].startswith("00h 42m")
+    assert obj["dec"].startswith("+41° 16'")
 
 
-def test_export_api_endpoints_return_downloadable_ics_and_csv() -> None:
+def test_export_api_endpoints_return_downloadable_ics_csv_and_stellarium() -> None:
     payload = {
         "format": "csv",
         "obs_date": "2026-11-17",
-        "location_name": "Fontainebleau",
-        "timezone": "Europe/Paris",
+        "location_name": "Denver",
+        "timezone": "America/Denver",
         "plan": [
             {
                 "object_id": "M031",
@@ -183,19 +164,10 @@ def test_export_api_endpoints_return_downloadable_ics_and_csv() -> None:
     assert 'filename="astropilote_session_2026-11-17.ics"' in r_ics.headers["content-disposition"]
     assert "BEGIN:VCALENDAR" in r_ics.text
 
-    r_bk = client.post(
-        "/api/export/booking",
-        json={
-            "booking_id": "BK-002",
-            "telescope_name": "Takahashi FSQ-106",
-            "aperture_mm": 106,
-            "start_utc": "2026-11-17T21:00:00Z",
-            "end_utc": "2026-11-17T23:00:00Z",
-            "site": "Lyon Observatory",
-            "price_cents": 3500,
-        },
+    r_stel = client.post("/api/export/session", json={**payload, "format": "stellarium"})
+    assert r_stel.status_code == 200
+    assert r_stel.headers["content-type"].startswith("application/json")
+    assert (
+        'filename="astropilote_stellarium_2026-11-17.json"' in r_stel.headers["content-disposition"]
     )
-    assert r_bk.status_code == 200
-    assert r_bk.headers["content-type"].startswith("text/calendar")
-    assert 'filename="astropilote_BK-002.ics"' in r_bk.headers["content-disposition"]
-    assert "BK-002" in r_bk.text
+    assert '"version": "2.0"' in r_stel.text

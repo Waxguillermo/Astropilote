@@ -7,25 +7,113 @@ import json
 import os
 import re
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 import httpx
 from dotenv import dotenv_values
 from pydantic import BaseModel, Field
 
 from astropilote.agent.schemas import CatalogName, ConversationTurn, SensorFormat
-from astropilote.config import settings
+from astropilote.config import PROJECT_ROOT, settings
 from astropilote.tracing import llm_span
 from astropilote.tracking.tracker import compute_cost_usd, estimate_text_tokens
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_PATH = PROJECT_ROOT / ".env"
 
-_API_KEY_RE = re.compile(r"^sk-(?:ant|or)-[A-Za-z0-9_-]{8,250}$")
-_SECRET_SCRUB_RE = re.compile(r"sk-(?:ant|or)-[A-Za-z0-9_-]+")
+_API_KEY_RE = re.compile(r"^[^\x00-\x20\"'`]{8,256}$")
+_SECRET_SCRUB_RE = re.compile(r"(?:sk-(?:ant|or|proj)?|gsk_|AIza|xai-)[A-Za-z0-9_.-]+")
 _THINK_TAG_RE = re.compile(r"<(?:think|thought)>.*?</(?:think|thought)>", flags=re.DOTALL)
+
+PROVIDER_PRESETS: dict[str, dict[str, str]] = {
+    "ollama": {
+        "label": "Ollama (Local)",
+        "base_url": "",
+        "default_model": "gemma4",
+        "key_placeholder": "No API key needed",
+    },
+    "openai": {
+        "label": "OpenAI",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-4o-mini",
+        "key_placeholder": "sk-...",
+    },
+    "anthropic": {
+        "label": "Anthropic",
+        "base_url": "",
+        "default_model": "claude-sonnet-4-6",
+        "key_placeholder": "sk-ant-...",
+    },
+    "gemini": {
+        "label": "Google Gemini",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "default_model": "gemini-2.5-flash",
+        "key_placeholder": "AIza...",
+    },
+    "openrouter": {
+        "label": "OpenRouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "default_model": "anthropic/claude-sonnet-4.6",
+        "key_placeholder": "sk-or-...",
+    },
+    "groq": {
+        "label": "Groq",
+        "base_url": "https://api.groq.com/openai/v1",
+        "default_model": "llama-3.3-70b-versatile",
+        "key_placeholder": "gsk_...",
+    },
+    "mistral": {
+        "label": "Mistral",
+        "base_url": "https://api.mistral.ai/v1",
+        "default_model": "mistral-small-latest",
+        "key_placeholder": "Mistral API key",
+    },
+    "deepseek": {
+        "label": "DeepSeek",
+        "base_url": "https://api.deepseek.com/v1",
+        "default_model": "deepseek-chat",
+        "key_placeholder": "sk-...",
+    },
+    "xai": {
+        "label": "xAI (Grok)",
+        "base_url": "https://api.x.ai/v1",
+        "default_model": "grok-3-mini",
+        "key_placeholder": "xai-...",
+    },
+    "custom": {
+        "label": "Custom OpenAI-Compatible",
+        "base_url": "http://localhost:1234/v1",
+        "default_model": "",
+        "key_placeholder": "API key (optional for local servers)",
+    },
+}
+
+
+def detect_provider_from_key(api_key: str) -> str:
+    """Infer LLM provider slug from a common API key prefix."""
+    k = api_key.strip()
+    if k.startswith("sk-ant-"):
+        return "anthropic"
+    if k.startswith("sk-or-"):
+        return "openrouter"
+    if k.startswith("AIza"):
+        return "gemini"
+    if k.startswith("gsk_"):
+        return "groq"
+    if k.startswith("xai-"):
+        return "xai"
+    if k.startswith("sk-"):
+        return "openai"
+    return "custom"
+
+
+_T = TypeVar("_T")
+_STATUS_CACHE_TTL_S = 5.0
+_status_cache_lock = threading.Lock()
+_status_cache_ts: float = 0.0
+_status_cache_val: dict[str, object] | None = None
 
 
 def _stat_env_mtime_ns(path: Path | None = None) -> int | None:
@@ -149,30 +237,50 @@ def _refresh_env_settings() -> None:
         if llm_mode and llm_mode.strip() in ("api", "local"):
             settings.llm_mode = llm_mode.strip()  # type: ignore[assignment]
 
+        llm_base_url = _resolve_var("LLM_BASE_URL")
+        if llm_base_url is not None:
+            settings.llm_base_url = llm_base_url.strip()
 
-def save_anthropic_key(api_key: str) -> dict[str, object]:
-    """Validate and atomically save `ANTHROPIC_API_KEY` into `.env` with `0o600` permissions."""
+        llm_api_key = _resolve_var("LLM_API_KEY")
+        if llm_api_key is not None:
+            settings.llm_api_key = llm_api_key.strip()
+
+        llm_model = _resolve_var("LLM_MODEL")
+        if llm_model is not None:
+            settings.llm_model = llm_model.strip()
+
+
+def clear_llm_status_cache() -> None:
+    """Invalidate the cached `/api/health` LLM availability probe."""
+    global _status_cache_ts, _status_cache_val
+    with _status_cache_lock:
+        _status_cache_ts = 0.0
+        _status_cache_val = None
+
+
+def _write_env_updates(updates: dict[str, str]) -> None:
+    """Atomically upsert key=value entries in `.env` with `0o600` permissions."""
     global _LAST_ENV_MTIME_NS
-    if not isinstance(api_key, str) or any(ord(c) < 32 for c in api_key):
-        raise ValueError("Invalid API key: newline and control characters are strictly prohibited.")
-    clean_key = api_key.strip(" ")
-    if not _API_KEY_RE.match(clean_key):
-        raise ValueError(
-            "Invalid API key format: expected 'sk-ant-...' or 'sk-or-...' (8 to 250 characters)."
-        )
+    for k, v in updates.items():
+        if any(ord(c) < 32 for c in v) or any(ord(c) < 32 for c in k):
+            raise ValueError(f"Invalid characters in setting {k!r}.")
 
     with _ENV_LOCK:
         lines: list[str] = []
-        found_key = False
+        remaining = dict(updates)
         if ENV_PATH.exists():
             for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
-                if line.strip().startswith("ANTHROPIC_API_KEY="):
-                    lines.append(f"ANTHROPIC_API_KEY={clean_key}")
-                    found_key = True
+                stripped = line.strip()
+                matched_key = next(
+                    (k for k in remaining if stripped.startswith(f"{k}=")),
+                    None,
+                )
+                if matched_key is not None:
+                    lines.append(f"{matched_key}={remaining.pop(matched_key)}")
                 else:
                     lines.append(line)
-        if not found_key:
-            lines.append(f"ANTHROPIC_API_KEY={clean_key}")
+        for k, v in remaining.items():
+            lines.append(f"{k}={v}")
 
         payload_bytes = ("\n".join(lines) + "\n").encode("utf-8")
         ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -192,11 +300,109 @@ def save_anthropic_key(api_key: str) -> dict[str, object]:
         except BaseException:
             tmp_path.unlink(missing_ok=True)
             raise
-
-        settings.anthropic_api_key = clean_key
         _LAST_ENV_MTIME_NS = None
+    clear_llm_status_cache()
 
-    return check_llm_status()
+
+def save_llm_config(
+    *,
+    provider: str | None = None,
+    ollama_model: str | None = None,
+    llm_base_url: str | None = None,
+    llm_model: str | None = None,
+    llm_api_key: str | None = None,
+    llm_mode: Literal["local", "api"] | None = None,
+) -> dict[str, object]:
+    """Update local Ollama or any cloud/OpenAI-compatible LLM settings in `.env` and `settings`."""
+    updates: dict[str, str] = {}
+    if provider is not None and provider in PROVIDER_PRESETS:
+        preset = PROVIDER_PRESETS[provider]
+        if provider == "ollama":
+            llm_mode = "local"
+        else:
+            llm_mode = llm_mode or "api"
+            if llm_base_url is None and provider != "custom":
+                llm_base_url = preset["base_url"]
+            if not llm_model and preset["default_model"]:
+                llm_model = preset["default_model"]
+
+    if ollama_model is not None:
+        clean_om = ollama_model.strip()
+        if not clean_om or len(clean_om) > 120 or any(ord(c) < 32 for c in clean_om):
+            raise ValueError("Invalid Ollama model name.")
+        updates["OLLAMA_MODEL"] = clean_om
+        settings.ollama_model = clean_om
+    if llm_base_url is not None:
+        clean_url = llm_base_url.strip().rstrip("/")
+        if clean_url and not clean_url.startswith(("http://", "https://")):
+            raise ValueError("LLM_BASE_URL must start with http:// or https://.")
+        updates["LLM_BASE_URL"] = clean_url
+        settings.llm_base_url = clean_url
+    if llm_model is not None:
+        clean_m = llm_model.strip()
+        if len(clean_m) > 160 or any(ord(c) < 32 for c in clean_m):
+            raise ValueError("Invalid LLM model identifier.")
+        updates["LLM_MODEL"] = clean_m
+        settings.llm_model = clean_m
+        if provider == "anthropic" and clean_m:
+            updates["ANTHROPIC_MODEL"] = clean_m
+            settings.anthropic_model = clean_m
+    if llm_api_key is not None:
+        if any(ord(c) < 32 for c in llm_api_key):
+            raise ValueError("Invalid API key: newline and control characters are prohibited.")
+        clean_k = llm_api_key.strip(" ")
+        if clean_k and not _API_KEY_RE.match(clean_k):
+            raise ValueError(
+                "Invalid API key format (8 to 256 non-whitespace characters expected)."
+            )
+        updates["LLM_API_KEY"] = clean_k
+        settings.llm_api_key = clean_k
+        if clean_k.startswith(("sk-ant-", "sk-or-")):
+            updates["ANTHROPIC_API_KEY"] = clean_k
+            settings.anthropic_api_key = clean_k
+        elif clean_k and llm_base_url is None and not settings.llm_base_url.strip():
+            inferred = detect_provider_from_key(clean_k)
+            preset = PROVIDER_PRESETS.get(inferred)
+            if preset and preset["base_url"]:
+                updates["LLM_BASE_URL"] = preset["base_url"]
+                settings.llm_base_url = preset["base_url"]
+            if preset and preset["default_model"] and not (llm_model or settings.llm_model):
+                updates["LLM_MODEL"] = preset["default_model"]
+                settings.llm_model = preset["default_model"]
+    if llm_mode is not None:
+        updates["LLM_MODE"] = llm_mode
+        settings.llm_mode = llm_mode
+    if updates:
+        _write_env_updates(updates)
+    return check_llm_status(bypass_cache=True)
+
+
+def save_anthropic_key(api_key: str) -> dict[str, object]:
+    """Validate and atomically save any supported provider API key into `.env` (`0o600`)."""
+    if not isinstance(api_key, str) or any(ord(c) < 32 for c in api_key):
+        raise ValueError("Invalid API key: newline and control characters are strictly prohibited.")
+    clean_key = api_key.strip(" ")
+    if not _API_KEY_RE.match(clean_key):
+        raise ValueError("Invalid API key format: expected 8 to 256 non-whitespace characters.")
+    inferred = detect_provider_from_key(clean_key)
+    updates: dict[str, str] = {"LLM_API_KEY": clean_key}
+    settings.llm_api_key = clean_key
+    if inferred in ("anthropic", "openrouter"):
+        updates["ANTHROPIC_API_KEY"] = clean_key
+        settings.anthropic_api_key = clean_key
+        target_base = PROVIDER_PRESETS[inferred]["base_url"]
+        updates["LLM_BASE_URL"] = target_base
+        settings.llm_base_url = target_base
+    else:
+        preset = PROVIDER_PRESETS.get(inferred)
+        if preset and preset["base_url"]:
+            updates["LLM_BASE_URL"] = preset["base_url"]
+            settings.llm_base_url = preset["base_url"]
+        if preset and preset["default_model"]:
+            updates["LLM_MODEL"] = preset["default_model"]
+            settings.llm_model = preset["default_model"]
+    _write_env_updates(updates)
+    return check_llm_status(bypass_cache=True)
 
 
 def _resolve_openrouter_model(raw_model: str) -> str:
@@ -234,34 +440,101 @@ def _resolve_anthropic_direct_model(raw_model: str) -> str:
     return m
 
 
+def _has_api_backend() -> bool:
+    """Return True if an Anthropic, OpenRouter, or generic OpenAI-compatible endpoint is configured."""
+    return bool(settings.get_effective_api_key() or settings.llm_base_url.strip())
+
+
+def _is_openai_compat_route() -> tuple[bool, str, str]:
+    """Return `(use_openai_compat, chat_completions_url, bearer_key)` for the active API config."""
+    base_url = settings.llm_base_url.strip().rstrip("/")
+    key = settings.get_effective_api_key()
+    if base_url:
+        endpoint = (
+            base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+        )
+        return True, endpoint, key
+    inferred = detect_provider_from_key(key) if key else ""
+    if inferred == "anthropic":
+        return False, "", key
+    if inferred in PROVIDER_PRESETS and PROVIDER_PRESETS[inferred]["base_url"]:
+        return True, f"{PROVIDER_PRESETS[inferred]['base_url']}/chat/completions", key
+    if key:
+        return True, "https://api.openai.com/v1/chat/completions", key
+    return False, "", key
+
+
+def _active_provider_id() -> str:
+    """Identify the currently configured API provider slug."""
+    base_url = settings.llm_base_url.strip().rstrip("/").lower()
+    key = settings.get_effective_api_key()
+    if base_url:
+        for pid, preset in PROVIDER_PRESETS.items():
+            if preset["base_url"] and base_url.startswith(preset["base_url"].lower()):
+                return pid
+        return "custom"
+    if key:
+        return detect_provider_from_key(key)
+    return "anthropic"
+
+
 def _backend_allowed(
     backend: Literal["api", "local"], mode: str, allow_fallback: bool | None = None
 ) -> bool:
-    """Whether `backend` may serve a call made in `mode`: the other backend is fallback-only.
-
-    `allow_fallback` overrides the `LLM_BACKEND_FALLBACK` setting for one call.
-    """
-    if backend == "api" and not settings.anthropic_api_key.strip():
+    """Whether `backend` may serve a call made in `mode`: the other backend is fallback-only."""
+    if backend == "api" and not _has_api_backend():
         return False
     fallback = settings.llm_backend_fallback if allow_fallback is None else allow_fallback
     return backend == mode or fallback
 
 
-def check_llm_status() -> dict[str, object]:
-    """Return live availability of the configured API key and local Ollama daemon."""
+def _ollama_model_matches(configured: str, installed: list[str]) -> bool:
+    target = configured.strip().lower()
+    if not target:
+        return False
+    for name in installed:
+        low = name.strip().lower()
+        if low == target or low == f"{target}:latest" or low.split(":", 1)[0] == target:
+            return True
+    return False
+
+
+def check_llm_status(*, bypass_cache: bool = False) -> dict[str, object]:
+    """Return live availability of configured cloud/OpenAI-compatible APIs and local Ollama."""
+    global _status_cache_ts, _status_cache_val
     _refresh_env_settings()
-    key = (settings.anthropic_api_key or "").strip()
-    has_anthropic_key = bool(key)
-    api_model_display = (
-        _resolve_openrouter_model(settings.anthropic_model)
-        if key.startswith("sk-or-")
-        else _resolve_anthropic_direct_model(settings.anthropic_model)
-    )
-    router_model_display = (
-        _resolve_openrouter_model(settings.router_model)
-        if key.startswith("sk-or-")
-        else _resolve_anthropic_direct_model(settings.router_model)
-    )
+    now_mono = time.monotonic()
+    if not bypass_cache:
+        with _status_cache_lock:
+            if (
+                _status_cache_val is not None
+                and (now_mono - _status_cache_ts) < _STATUS_CACHE_TTL_S
+            ):
+                return dict(_status_cache_val)
+
+    key = settings.get_effective_api_key()
+    base_url = settings.llm_base_url.strip()
+    has_api_ready = bool(key or base_url)
+    provider_id = _active_provider_id()
+    use_oai, _, _ = _is_openai_compat_route()
+    if base_url:
+        fallback_m = PROVIDER_PRESETS.get(provider_id, {}).get("default_model") or "gpt-4o-mini"
+        api_model_display = settings.llm_model.strip() or fallback_m
+        router_model_display = settings.llm_model.strip() or fallback_m
+    elif provider_id == "openrouter":
+        api_model_display = _resolve_openrouter_model(
+            settings.llm_model or settings.anthropic_model
+        )
+        router_model_display = _resolve_openrouter_model(
+            settings.llm_model or settings.router_model
+        )
+    elif use_oai:
+        fallback_m = PROVIDER_PRESETS.get(provider_id, {}).get("default_model") or "gpt-4o-mini"
+        api_model_display = settings.llm_model.strip() or fallback_m
+        router_model_display = settings.llm_model.strip() or fallback_m
+    else:
+        api_model_display = _resolve_anthropic_direct_model(settings.anthropic_model)
+        router_model_display = _resolve_anthropic_direct_model(settings.router_model)
 
     ollama_running = False
     ollama_models: list[str] = []
@@ -272,20 +545,35 @@ def check_llm_status() -> dict[str, object]:
         )
         if resp.status_code == 200:
             ollama_running = True
-            ollama_models = [m.get("name", "") for m in resp.json().get("models", [])]
+            ollama_models = [
+                m.get("name", "") for m in resp.json().get("models", []) if m.get("name")
+            ]
     except (httpx.HTTPError, ValueError, OSError):
         ollama_running = False
 
-    return {
+    model_installed = (
+        _ollama_model_matches(settings.ollama_model, ollama_models) if ollama_running else False
+    )
+    status: dict[str, object] = {
         "configured_mode": settings.llm_mode,
-        "anthropic_ready": has_anthropic_key,
+        "provider": provider_id if has_api_ready else "ollama",
+        "providers": PROVIDER_PRESETS,
+        "anthropic_ready": has_api_ready,
         "anthropic_model": api_model_display,
         "router_model": router_model_display,
+        "openai_compat_ready": bool(base_url or (key and not key.startswith("sk-ant-"))),
+        "llm_base_url": base_url,
+        "llm_model": settings.llm_model.strip(),
         "ollama_running": ollama_running,
         "ollama_daemon": ollama_running,
         "ollama_model": settings.ollama_model,
+        "ollama_model_installed": model_installed,
         "ollama_installed_models": ollama_models,
     }
+    with _status_cache_lock:
+        _status_cache_ts = time.monotonic()
+        _status_cache_val = dict(status)
+    return status
 
 
 def _ollama_cpu_threads() -> int:
@@ -360,44 +648,44 @@ def _call_api_llm(
     model_name: str | None = None,
     max_tokens: int = 2200,
 ) -> tuple[str, int, int, str]:
-    """Call cloud LLM via OpenRouter (`sk-or-...`) or direct Anthropic SDK (`sk-ant-...`)."""
-    key = settings.anthropic_api_key.strip()
-    if not key:
+    """Call cloud/local OpenAI-compatible API (`LLM_BASE_URL` / OpenRouter / OpenAI) or direct Anthropic SDK."""
+    use_oai, endpoint_url, key = _is_openai_compat_route()
+    if not key and not use_oai:
         return "", 0, 0, ""
 
-    requested = model_name or settings.anthropic_model
+    requested = model_name or settings.llm_model or settings.anthropic_model
 
-    if key.startswith("sk-or-"):
-        primary_model = _resolve_openrouter_model(requested)
-        candidate_models = list(
-            dict.fromkeys(
-                [
-                    primary_model,
-                    "anthropic/claude-sonnet-4.6",
-                    "anthropic/claude-haiku-4.5",
-                ]
+    if use_oai:
+        is_openrouter = "openrouter.ai" in endpoint_url
+        if is_openrouter:
+            primary_model = _resolve_openrouter_model(requested)
+            candidate_models = list(
+                dict.fromkeys(
+                    [primary_model, "anthropic/claude-sonnet-4.6", "anthropic/claude-haiku-4.5"]
+                )
             )
-        )
+            provider_tag = "openrouter"
+        else:
+            candidate_models = [requested.strip() or "gpt-4o-mini"]
+            provider_tag = "openai_compat"
+
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
         last_http_error: str | None = None
         client = _get_openrouter_client()
         for or_model in candidate_models:
-            body = {
+            body: dict[str, Any] = {
                 "model": or_model,
                 "max_tokens": max_tokens,
                 "temperature": settings.llm_temperature,
-                "reasoning": {"enabled": False},
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
             }
-            with llm_span("openrouter", body) as call:
-                resp = client.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {key}"},
-                    json=body,
-                    timeout=45.0,
-                )
+            if is_openrouter:
+                body["reasoning"] = {"enabled": False}
+            with llm_span(provider_tag, body) as call:
+                resp = client.post(endpoint_url, headers=headers, json=body, timeout=45.0)
                 if resp.status_code == 200:
                     payload = resp.json()
                     text = (
@@ -414,9 +702,10 @@ def _call_api_llm(
                     if text:
                         return text, in_tok, out_tok, or_model
                 else:
-                    call.fail(f"OpenRouter HTTP {resp.status_code}")
+                    label = "OpenRouter" if is_openrouter else "OpenAI-compatible API"
+                    call.fail(f"{label} HTTP {resp.status_code}")
                     last_http_error = _sanitize_error_text(
-                        f"OpenRouter HTTP {resp.status_code}: {resp.text[:240]}"
+                        f"{label} HTTP {resp.status_code}: {resp.text[:240]}"
                     )
                     if resp.status_code not in (400, 404):
                         break
@@ -452,54 +741,60 @@ def _stream_api_llm(
     model_name: str | None = None,
     max_tokens: int = 2200,
 ) -> Iterator[tuple[str, int, int, str]]:
-    """Stream tokens from OpenRouter (SSE) or direct Anthropic SDK (`client.messages.stream`)."""
-    key = settings.anthropic_api_key.strip()
-    if not key:
+    """Stream tokens from OpenAI-compatible/OpenRouter (SSE) or direct Anthropic SDK."""
+    use_oai, endpoint_url, key = _is_openai_compat_route()
+    if not key and not use_oai:
         return
 
-    requested = model_name or settings.anthropic_model
+    requested = model_name or settings.llm_model or settings.anthropic_model
 
-    if key.startswith("sk-or-"):
-        primary_model = _resolve_openrouter_model(requested)
-        candidate_models = list(
-            dict.fromkeys(
-                [
-                    primary_model,
-                    "anthropic/claude-sonnet-4.6",
-                    "anthropic/claude-haiku-4.5",
-                ]
+    if use_oai:
+        is_openrouter = "openrouter.ai" in endpoint_url
+        if is_openrouter:
+            primary_model = _resolve_openrouter_model(requested)
+            candidate_models = list(
+                dict.fromkeys(
+                    [primary_model, "anthropic/claude-sonnet-4.6", "anthropic/claude-haiku-4.5"]
+                )
             )
-        )
+            provider_tag = "openrouter"
+        else:
+            candidate_models = [requested.strip() or "gpt-4o-mini"]
+            provider_tag = "openai_compat"
+
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
         last_http_error: str | None = None
         client = _get_openrouter_client()
         for or_model in candidate_models:
-            body = {
+            body: dict[str, Any] = {
                 "model": or_model,
                 "max_tokens": max_tokens,
                 "temperature": settings.llm_temperature,
-                "reasoning": {"enabled": False},
                 "stream": True,
-                "stream_options": {"include_usage": True},
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
             }
+            if is_openrouter:
+                body["reasoning"] = {"enabled": False}
+                body["stream_options"] = {"include_usage": True}
             with (
-                llm_span("openrouter", body) as call,
+                llm_span(provider_tag, body) as call,
                 client.stream(
                     "POST",
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {key}"},
+                    endpoint_url,
+                    headers=headers,
                     json=body,
                     timeout=httpx.Timeout(connect=10.0, read=90.0, write=30.0, pool=10.0),
                 ) as resp,
             ):
                 if resp.status_code != 200:
-                    call.fail(f"OpenRouter HTTP {resp.status_code}")
+                    label = "OpenRouter" if is_openrouter else "OpenAI-compatible API"
+                    call.fail(f"{label} HTTP {resp.status_code}")
                     body_preview = resp.read().decode("utf-8", errors="replace")[:240]
                     last_http_error = _sanitize_error_text(
-                        f"OpenRouter HTTP {resp.status_code}: {body_preview}"
+                        f"{label} HTTP {resp.status_code}: {body_preview}"
                     )
                     if resp.status_code in (400, 404):
                         continue
@@ -665,53 +960,82 @@ def _stream_ollama_llm(
         yield "", in_tok, out_tok, f"ollama/{settings.ollama_model}"
 
 
+def _run_with_backend_fallback(
+    mode: str,
+    api_fn: Callable[[], _T],
+    ollama_fn: Callable[[], _T],
+    *,
+    is_valid: Callable[[_T], bool],
+    allow_fallback: bool | None = None,
+    error_message: str,
+) -> _T:
+    """Execute an LLM call across primary + optional fallback backend without duplicating control flow."""
+    use_api = _backend_allowed("api", mode, allow_fallback)
+    use_local = _backend_allowed("local", mode, allow_fallback)
+    order: list[tuple[bool, Callable[[], _T]]] = (
+        [(use_api, api_fn), (use_local, ollama_fn)]
+        if mode == "api"
+        else [(use_local, ollama_fn), (use_api, api_fn)]
+    )
+    last_err: Exception | None = None
+    for enabled, fn in order:
+        if not enabled:
+            continue
+        try:
+            result = fn()
+            if is_valid(result):
+                return result
+        except (httpx.HTTPError, OSError, ValueError, KeyError, RuntimeError) as exc:
+            last_err = last_err or exc
+
+    detail = f" ({_sanitize_error_text(last_err)})" if last_err else ""
+    raise LLMUnavailableError(f"{error_message}{detail}.")
+
+
+def _build_ollama_json_payload(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    num_ctx: int = 6144,
+    num_predict: int = 420,
+) -> dict[str, Any]:
+    """Single Source of Truth for Ollama structured JSON mode request payloads."""
+    return {
+        "model": settings.ollama_model,
+        "stream": True,
+        "format": "json",
+        "think": False,
+        "keep_alive": "30m",
+        "options": {
+            "temperature": 0.0,
+            "num_thread": _ollama_cpu_threads(),
+            "num_ctx": num_ctx,
+            "num_predict": num_predict,
+        },
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+
+
 def generate_grounded_answer(
     system_prompt: str,
     user_prompt: str,
     mode_override: Literal["api", "local"] | None = None,
 ) -> tuple[str, int, int, str]:
-    """Generate a grounded answer using the configured cloud API or local Ollama daemon.
-
-    Raises `LLMUnavailableError` if neither a valid cloud API nor a running Ollama daemon responds.
-    """
+    """Generate a grounded answer using the configured cloud/OpenAI-compatible API or local Ollama daemon."""
     _refresh_env_settings()
     mode = mode_override or settings.llm_mode
-    last_err: Exception | None = None
-
-    if mode == "api":
-        if _backend_allowed("api", mode):
-            try:
-                text, in_tok, out_tok, backend = _call_api_llm(system_prompt, user_prompt)
-                if text:
-                    return text, in_tok, out_tok, backend
-            except (httpx.HTTPError, OSError, ValueError, RuntimeError) as exc:
-                last_err = exc
-        if _backend_allowed("local", mode):
-            try:
-                text, in_tok, out_tok, backend = _call_ollama_llm(system_prompt, user_prompt)
-                if text:
-                    return text, in_tok, out_tok, backend
-            except (httpx.HTTPError, OSError, ValueError) as exc:
-                last_err = last_err or exc
-    else:
-        try:
-            text, in_tok, out_tok, backend = _call_ollama_llm(system_prompt, user_prompt)
-            if text:
-                return text, in_tok, out_tok, backend
-        except (httpx.HTTPError, OSError, ValueError) as exc:
-            last_err = exc
-        if _backend_allowed("api", mode):
-            try:
-                text, in_tok, out_tok, backend = _call_api_llm(system_prompt, user_prompt)
-                if text:
-                    return text, in_tok, out_tok, backend
-            except (httpx.HTTPError, OSError, ValueError, RuntimeError) as exc:
-                last_err = last_err or exc
-
-    detail = f" ({_sanitize_error_text(last_err)})" if last_err else ""
-    raise LLMUnavailableError(
-        "No LLM backend is available: configure a valid `ANTHROPIC_API_KEY` in `.env` "
-        f"or start a local Ollama daemon at `{settings.ollama_base_url}`{detail}."
+    return _run_with_backend_fallback(
+        mode,
+        lambda: _call_api_llm(system_prompt, user_prompt),
+        lambda: _call_ollama_llm(system_prompt, user_prompt),
+        is_valid=lambda r: bool(r[0]),
+        error_message=(
+            "No LLM backend is available: configure `LLM_BASE_URL` / `LLM_API_KEY` / `ANTHROPIC_API_KEY` "
+            f"or start a local Ollama daemon at `{settings.ollama_base_url}`"
+        ),
     )
 
 
@@ -763,7 +1087,7 @@ def stream_grounded_answer(
 
     detail = f" ({_sanitize_error_text(last_err)})" if last_err else ""
     raise LLMUnavailableError(
-        "No LLM backend is available: configure a valid `ANTHROPIC_API_KEY` in `.env` "
+        "No LLM backend is available: configure `LLM_API_KEY` / `LLM_BASE_URL` or `ANTHROPIC_API_KEY` in `.env`, "
         f"or start a local Ollama daemon at `{settings.ollama_base_url}`{detail}."
     )
 
@@ -1020,23 +1344,30 @@ def _call_api_structured_tool(
     tool_description: str,
     tool_schema: dict[str, Any],
 ) -> tuple[dict[str, Any] | None, int, int, str]:
-    """Call OpenRouter or Anthropic with a forced structured tool schema."""
-    key = settings.anthropic_api_key.strip()
-    if not key:
+    """Call OpenAI-compatible/OpenRouter or Anthropic with a forced structured tool schema."""
+    use_oai, endpoint_url, key = _is_openai_compat_route()
+    if not key and not use_oai:
         return None, 0, 0, ""
 
-    if key.startswith("sk-or-"):
-        primary = _resolve_openrouter_model(settings.router_model)
-        fallback = _resolve_openrouter_model(settings.anthropic_model)
-        candidates = list(dict.fromkeys([primary, fallback, "anthropic/claude-haiku-4.5"]))
+    if use_oai:
+        is_openrouter = "openrouter.ai" in endpoint_url
+        if is_openrouter:
+            primary = _resolve_openrouter_model(settings.llm_model or settings.router_model)
+            fallback = _resolve_openrouter_model(settings.llm_model or settings.anthropic_model)
+            candidates = list(dict.fromkeys([primary, fallback, "anthropic/claude-haiku-4.5"]))
+            provider_tag = "openrouter"
+        else:
+            candidates = [settings.llm_model.strip() or settings.router_model or "gpt-4o-mini"]
+            provider_tag = "openai_compat"
+
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
         last_http_error: str | None = None
         client = _get_openrouter_client()
         for or_model in candidates:
-            body = {
+            body: dict[str, Any] = {
                 "model": or_model,
                 "max_tokens": 1024,
                 "temperature": 0.0,
-                "reasoning": {"enabled": False},
                 "messages": [
                     {"role": "system", "content": sys_msg},
                     {"role": "user", "content": user_msg},
@@ -1056,13 +1387,10 @@ def _call_api_structured_tool(
                     "function": {"name": tool_name},
                 },
             }
-            with llm_span("openrouter", body) as call:
-                resp = client.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {key}"},
-                    json=body,
-                    timeout=20.0,
-                )
+            if is_openrouter:
+                body["reasoning"] = {"enabled": False}
+            with llm_span(provider_tag, body) as call:
+                resp = client.post(endpoint_url, headers=headers, json=body, timeout=25.0)
                 if resp.status_code == 200:
                     payload = resp.json()
                     usage = payload.get("usage", {})
@@ -1081,10 +1409,17 @@ def _call_api_structured_tool(
                             continue
                         if isinstance(parsed, dict):
                             return parsed, in_tok, out_tok, or_model
+                    # Graceful fallback for local OpenAI-compat servers that emit JSON in content
+                    content_text = str(msg_obj.get("content") or "")
+                    if content_text:
+                        parsed_json = _extract_json_dict(content_text)
+                        if isinstance(parsed_json, dict):
+                            return parsed_json, in_tok, out_tok, or_model
                 else:
-                    call.fail(f"OpenRouter HTTP {resp.status_code}")
+                    label = "OpenRouter" if is_openrouter else "OpenAI-compatible API"
+                    call.fail(f"{label} HTTP {resp.status_code}")
                     last_http_error = _sanitize_error_text(
-                        f"OpenRouter HTTP {resp.status_code}: {resp.text[:240]}"
+                        f"{label} HTTP {resp.status_code}: {resp.text[:240]}"
                     )
                     if resp.status_code not in (400, 404):
                         break
@@ -1236,26 +1571,12 @@ def _call_ollama_router(
     sys_msg: str,
 ) -> tuple[dict[str, Any] | None, int, int, str]:
     """Call local Ollama daemon with GBNF JSON mode via shared NDJSON streaming."""
-    payload = {
-        "model": settings.ollama_model,
-        "stream": True,
-        "format": "json",
-        "think": False,
-        "keep_alive": "30m",
-        "options": {
-            "temperature": 0.0,
-            "num_thread": _ollama_cpu_threads(),
-            "num_ctx": 5120,
-            "num_predict": 340,
-        },
-        "messages": [
-            {
-                "role": "system",
-                "content": f"{sys_msg}\n{_OLLAMA_ROUTER_FIELDS_PROMPT}",
-            },
-            {"role": "user", "content": question},
-        ],
-    }
+    payload = _build_ollama_json_payload(
+        f"{sys_msg}\n{_OLLAMA_ROUTER_FIELDS_PROMPT}",
+        question,
+        num_ctx=5120,
+        num_predict=340,
+    )
     return _stream_ollama_json_payload(payload, read_timeout=150.0)
 
 
@@ -1311,46 +1632,18 @@ def route_query_with_llm(
         f"and write `refusal_reason` in that same language.{history_block}"
     )
 
-    last_err: Exception | None = None
-    if mode == "api":
-        if _backend_allowed("api", mode):
-            try:
-                parsed, in_tok, out_tok, backend = _call_api_router(question, sys_msg)
-                if parsed is not None:
-                    _ROUTER_TLS.model = backend
-                    return parsed, in_tok, out_tok
-            except (httpx.HTTPError, OSError, ValueError, KeyError, RuntimeError) as exc:
-                last_err = exc
-        if _backend_allowed("local", mode):
-            try:
-                parsed, in_tok, out_tok, backend = _call_ollama_router(question, sys_msg)
-                if parsed is not None:
-                    _ROUTER_TLS.model = backend
-                    return parsed, in_tok, out_tok
-            except (httpx.HTTPError, OSError, ValueError, KeyError) as exc:
-                last_err = last_err or exc
-    else:
-        try:
-            parsed, in_tok, out_tok, backend = _call_ollama_router(question, sys_msg)
-            if parsed is not None:
-                _ROUTER_TLS.model = backend
-                return parsed, in_tok, out_tok
-        except (httpx.HTTPError, OSError, ValueError, KeyError) as exc:
-            last_err = exc
-        if _backend_allowed("api", mode):
-            try:
-                parsed, in_tok, out_tok, backend = _call_api_router(question, sys_msg)
-                if parsed is not None:
-                    _ROUTER_TLS.model = backend
-                    return parsed, in_tok, out_tok
-            except (httpx.HTTPError, OSError, ValueError, KeyError, RuntimeError) as exc:
-                last_err = last_err or exc
-
-    detail = f" ({_sanitize_error_text(last_err)})" if last_err else ""
-    raise LLMUnavailableError(
-        "No LLM router backend is available: configure a valid `ANTHROPIC_API_KEY` in `.env` "
-        f"or start a local Ollama daemon at `{settings.ollama_base_url}`{detail}."
+    parsed, in_tok, out_tok, backend = _run_with_backend_fallback(
+        mode,
+        lambda: _call_api_router(question, sys_msg),
+        lambda: _call_ollama_router(question, sys_msg),
+        is_valid=lambda r: r[0] is not None,
+        error_message=(
+            "No LLM router backend is available: configure `LLM_BASE_URL` / `LLM_API_KEY` / "
+            f"`ANTHROPIC_API_KEY` or start a local Ollama daemon at `{settings.ollama_base_url}`"
+        ),
     )
+    _ROUTER_TLS.model = backend
+    return parsed, in_tok, out_tok  # type: ignore[return-value]
 
 
 _REACT_SYSTEM_PROMPT = (
@@ -1383,23 +1676,12 @@ def _call_ollama_react_planner(
     sys_msg: str,
 ) -> tuple[dict[str, Any] | None, int, int, str]:
     """Call local Ollama daemon in JSON mode for one ReAct planning turn."""
-    payload = {
-        "model": settings.ollama_model,
-        "stream": True,
-        "format": "json",
-        "think": False,
-        "keep_alive": "30m",
-        "options": {
-            "temperature": 0.0,
-            "num_thread": _ollama_cpu_threads(),
-            "num_ctx": 6144,
-            "num_predict": 420,
-        },
-        "messages": [
-            {"role": "system", "content": f"{sys_msg}\n{_OLLAMA_REACT_FIELDS_PROMPT}"},
-            {"role": "user", "content": observation_prompt},
-        ],
-    }
+    payload = _build_ollama_json_payload(
+        f"{sys_msg}\n{_OLLAMA_REACT_FIELDS_PROMPT}",
+        observation_prompt,
+        num_ctx=6144,
+        num_predict=420,
+    )
     return _stream_ollama_json_payload(payload, read_timeout=90.0)
 
 
@@ -1411,41 +1693,19 @@ def plan_react_step_with_llm(
     _refresh_env_settings()
     mode = mode_override or settings.llm_mode
     user_msg = json.dumps(observation_summary, ensure_ascii=False, separators=(",", ":"))
-
-    def _try_api() -> tuple[dict[str, Any] | None, int, int, str]:
-        return _call_api_structured_tool(
+    return _run_with_backend_fallback(
+        mode,
+        lambda: _call_api_structured_tool(
             user_msg=user_msg,
             sys_msg=_REACT_SYSTEM_PROMPT,
             tool_name="plan_astronomy_react_step",
             tool_description="Reason over gathered astronomy observations and select parallel tool calls or finish.",
             tool_schema=_REACT_TOOL_SCHEMA,
-        )
-
-    def _try_ollama() -> tuple[dict[str, Any] | None, int, int, str]:
-        return _call_ollama_react_planner(user_msg, _REACT_SYSTEM_PROMPT)
-
-    backends = (
-        [(_backend_allowed("api", mode), _try_api), (_backend_allowed("local", mode), _try_ollama)]
-        if mode == "api"
-        else [
-            (_backend_allowed("local", mode), _try_ollama),
-            (_backend_allowed("api", mode), _try_api),
-        ]
-    )
-
-    last_err: Exception | None = None
-    for enabled, fn in backends:
-        if not enabled:
-            continue
-        try:
-            parsed, in_tok, out_tok, backend = fn()
-            if parsed is not None:
-                return parsed, in_tok, out_tok, backend
-        except (httpx.HTTPError, OSError, ValueError, KeyError, RuntimeError) as exc:
-            last_err = last_err or exc
-
-    detail = f" ({_sanitize_error_text(last_err)})" if last_err else ""
-    raise LLMUnavailableError(f"No ReAct planner LLM backend is available{detail}.")
+        ),
+        lambda: _call_ollama_react_planner(user_msg, _REACT_SYSTEM_PROMPT),
+        is_valid=lambda r: r[0] is not None,
+        error_message="No ReAct planner LLM backend is available",
+    )  # type: ignore[return-value]
 
 
 def call_structured_llm(
@@ -1459,63 +1719,31 @@ def call_structured_llm(
     mode_override: Literal["api", "local"] | None = None,
     allow_fallback: bool | None = None,
 ) -> tuple[dict[str, Any], int, int, str]:
-    """Execute one structured JSON/tool LLM call across Cloud API or Local Ollama.
-
-    Pass `allow_fallback=False` when the answer must come from the selected backend only.
-    """
+    """Execute one structured JSON/tool LLM call across Cloud/OpenAI-compat API or Local Ollama."""
     _refresh_env_settings()
     mode = mode_override or settings.llm_mode
-
-    def _try_api() -> tuple[dict[str, Any] | None, int, int, str]:
-        return _call_api_structured_tool(
+    return _run_with_backend_fallback(
+        mode,
+        lambda: _call_api_structured_tool(
             user_msg=user_msg,
             sys_msg=sys_msg,
             tool_name=tool_name,
             tool_description=tool_description,
             tool_schema=tool_schema,
-        )
-
-    def _try_ollama() -> tuple[dict[str, Any] | None, int, int, str]:
-        payload = {
-            "model": settings.ollama_model,
-            "stream": True,
-            "format": "json",
-            "think": False,
-            "keep_alive": "30m",
-            "options": {
-                "temperature": 0.0,
-                "num_thread": _ollama_cpu_threads(),
-                "num_ctx": 6144,
-                "num_predict": 768,
-            },
-            "messages": [
-                {"role": "system", "content": f"{sys_msg}\n{ollama_fields_hint}"},
-                {"role": "user", "content": user_msg},
-            ],
-        }
-        return _stream_ollama_json_payload(payload, read_timeout=90.0)
-
-    use_api = _backend_allowed("api", mode, allow_fallback)
-    use_ollama = _backend_allowed("local", mode, allow_fallback)
-    backends = (
-        [(use_api, _try_api), (use_ollama, _try_ollama)]
-        if mode == "api"
-        else [(use_ollama, _try_ollama), (use_api, _try_api)]
-    )
-    last_err: Exception | None = None
-    for enabled, fn in backends:
-        if not enabled:
-            continue
-        try:
-            reply = fn()
-            if reply[0] is not None:
-                # Returned as is: a `StructuredReply` keeps its prompt-cache usage.
-                return reply  # type: ignore[return-value]  # parsed is not None here
-        except (httpx.HTTPError, OSError, ValueError, KeyError, RuntimeError) as exc:
-            last_err = last_err or exc
-
-    detail = f" ({_sanitize_error_text(last_err)})" if last_err else ""
-    raise LLMUnavailableError(f"No structured LLM backend is available{detail}.")
+        ),
+        lambda: _stream_ollama_json_payload(
+            _build_ollama_json_payload(
+                f"{sys_msg}\n{ollama_fields_hint}",
+                user_msg,
+                num_ctx=6144,
+                num_predict=768,
+            ),
+            read_timeout=90.0,
+        ),
+        is_valid=lambda r: r[0] is not None,
+        allow_fallback=allow_fallback,
+        error_message="No structured LLM backend is available",
+    )  # type: ignore[return-value]
 
 
 __all__ = [
@@ -1535,10 +1763,12 @@ __all__ = [
     "call_structured_llm",
     "check_llm_status",
     "clear_last_router_backend",
+    "clear_llm_status_cache",
     "generate_grounded_answer",
     "get_last_router_backend",
     "plan_react_step_with_llm",
     "route_query_with_llm",
     "save_anthropic_key",
+    "save_llm_config",
     "stream_grounded_answer",
 ]

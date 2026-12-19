@@ -238,13 +238,13 @@ def _resolve_corpus_ids(
     return list(dict.fromkeys(dso_ids + host_con_ids + con_ids + guide_ids))
 
 
-def _find_unindexed_designations(question: str) -> list[str]:
-    """Return any explicit astronomical catalog designations in `question` absent from the 567-doc corpus."""
+def _find_unindexed_designations(question: str, *, curated_only: bool = False) -> list[str]:
+    """Return explicit astronomical catalog designations in `question` absent from the catalog."""
     unindexed: list[str] = []
     for pat in _EXPLICIT_CATALOG_RES:
         for m in pat.finditer(question):
             raw_code = m.group(1).strip()
-            if resolve_object_record(raw_code) is None:
+            if resolve_object_record(raw_code, curated_only=curated_only) is None:
                 unindexed.append(raw_code)
     return list(dict.fromkeys(unindexed))
 
@@ -272,12 +272,15 @@ def _check_out_of_corpus(
         return None
 
     in_corpus_dsos = [
-        oid for oid in _resolve_corpus_ids(question) if not oid.startswith(("CON_", "GUIDE_"))
+        oid
+        for oid in _resolve_corpus_ids(question)
+        if not oid.startswith(("CON_", "GUIDE_"))
+        and resolve_object_record(oid, curated_only=True) is not None
     ]
     if in_corpus_dsos:
         return None
 
-    unindexed = _find_unindexed_designations(question)
+    unindexed = _find_unindexed_designations(question, curated_only=True)
     if unindexed:
         return refusal_message("not_indexed", language, code=unindexed[0])
     return None

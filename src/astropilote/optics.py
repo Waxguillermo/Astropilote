@@ -11,6 +11,7 @@ SENSOR_SPECS: dict[str, tuple[float, float]] = {
     "APS-C": (23.5, 15.6),
     "micro-4/3": (17.3, 13.0),
     "1-inch": (13.2, 8.8),
+    "1-inch-square": (11.31, 11.31),  # Sony IMX533 (ZWO ASI533MC/MM Pro, square 3008x3008)
     "1/2.8-inch": (5.57, 3.13),  # Sony IMX462 / IMX662 (Seestar S50, Dwarf)
     "smartphone": (
         7.6,
@@ -24,6 +25,7 @@ DEFAULT_PIXEL_UM: dict[str, float] = {
     "APS-C": 3.76,
     "micro-4/3": 3.3,
     "1-inch": 3.76,
+    "1-inch-square": 3.76,
     "1/2.8-inch": 2.9,
     "smartphone": 1.4,
 }
@@ -73,12 +75,12 @@ EQUIPMENT_PRESETS: list[dict[str, Any]] = [
     },
     {
         "preset_id": "sct_c8_1280",
-        "rig_name": 'Celestron C8 (1280mm f/6.3) + 1" Astro Camera',
+        "rig_name": "Celestron C8 (1280mm f/6.3) + IMX533 Square Sensor",
         "telescope_or_lens": "Celestron C8 203mm + f/6.3 Focal Reducer (1280mm)",
         "focal_length_mm": 1280.0,
         "aperture_mm": 203.0,
-        "camera_model": 'ZWO ASI533MC Pro (1" Sensor)',
-        "sensor_format": "1-inch",
+        "camera_model": "ZWO ASI533MC Pro (11.31×11.31 mm Square Sensor)",
+        "sensor_format": "1-inch-square",
         "pixel_size_um": 3.76,
         "mount_type": "equatorial_goto",
         "has_autoguiding": True,

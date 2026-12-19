@@ -436,12 +436,15 @@ def solve_image(pixels: np.ndarray, metadata: PhotoMetadata, indexes: Path, time
         )
 
         if not solved:
+            import logging
+
             with log_path.open("rb") as log:
                 log.seek(0, os.SEEK_END)
-                log.seek(max(0, log.tell() - 6000))
+                log.seek(max(0, log.tell() - 2000))
                 tail = log.read().decode("utf-8", errors="replace")
+            logging.getLogger(__name__).debug("solve-field exited %s: %s", returncode, tail)
             raise SolverFailureError(
-                f"No astrometric plate-solve solution found (exit code {returncode}).\n{tail}"
+                f"No astrometric plate-solve solution found (exit code {returncode})."
             )
 
         with fits.open(wcs_path, memmap=False) as hdus:
