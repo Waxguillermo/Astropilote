@@ -36,14 +36,11 @@
 - **Works With Any Local or Cloud LLM**: Native **Ollama** (live dropdown of installed models in the UI) or any API key: **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, **Groq**, **Mistral**, **DeepSeek**, **xAI**, or custom **OpenAI-compatible servers** (`LM Studio`, `llama.cpp`, `vLLM`).
 - **Standalone MCP Server**: Plug `astropilote-mcp` directly into **Claude Desktop** or **Cursor** for verified astronomy tools.
 
-```mermaid
-flowchart LR
-    U["Web UI / MCP Client"] --> C["Sky Copilot (LangGraph)"]
-    C --> T["Deterministic Tools (Astropy + Open-Meteo + Optics)"]
-    C --> DB["SQLite WAL + FTS5 (13,372 OpenNGC + 567 Guides)"]
-    U --> V["Sky Vision (ASTAP / Astrometry.net / WCS)"]
-    U --> E["Exports (N.I.N.A. CSV / Stellarium JSON / .ics)"]
-```
+## Architecture
+
+<p align="center">
+  <img src="docs/assets/architecture.png" alt="AstroPilote Architecture — Sky Copilot (LangGraph), FastAPI & MCP Server, AstroPilote Core, Astropy Ephemeris, Open-Meteo, Optics & Rig, SQLite WAL + FTS5, Local & Cloud LLMs, Sky Vision WCS, and Field Exports" width="100%" />
+</p>
 
 ---
 

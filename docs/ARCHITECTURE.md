@@ -4,17 +4,9 @@
 
 AstroPilote separates **deterministic astronomical computation** from **LLM reasoning** so coordinates, altitudes, dew-point margins, field-of-view framing, and citations are never hallucinated.
 
-```mermaid
-flowchart LR
-    UI["Web UI / REST API (FastAPI)"] --> GRAPH["LangGraph Copilot (guard -> agent <-> tools -> compose -> validate -> scrub)"]
-    MCP["Claude Desktop / Cursor (MCP stdio)"] --> TOOLS["Deterministic Astronomy Tools"]
-    GRAPH --> TOOLS
-    TOOLS --> EPH["Astropy Ephemeris (Sun, Moon, Planets, Pickering Airmass)"]
-    TOOLS --> WX["Open-Meteo Weather (Clouds, Layers, Dew Point Margin)"]
-    TOOLS --> CAT["SQLite WAL + FTS5 (13,372 OpenNGC + 567 Guides)"]
-    UI --> VIS["Sky Vision (ASTAP / Astrometry.net / Astropy TAN WCS)"]
-    UI --> EXP["Field Exports (.ics, N.I.N.A. .csv, Stellarium .json)"]
-```
+<p align="center">
+  <img src="assets/architecture.png" alt="AstroPilote Architecture Diagram" width="100%" />
+</p>
 
 ## Core Subsystems
 
