@@ -10,6 +10,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import sys
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -675,8 +676,14 @@ async def serve_index() -> FileResponse:
     return FileResponse(index_path)
 
 
-def main() -> None:
-    """Launch the local FastAPI server (bound to localhost by default for safety)."""
+def main(argv: list[str] | None = None) -> None:
+    """Launch the local FastAPI server (or the MCP stdio server when invoked with `--mcp`)."""
+    args = sys.argv[1:] if argv is None else argv
+    if "--mcp" in args:
+        from astropilote.mcp.sky_server import main as run_mcp
+
+        run_mcp()
+        return
     uvicorn.run("astropilote.app.main:app", host="127.0.0.1", port=8000, reload=False)
 
 

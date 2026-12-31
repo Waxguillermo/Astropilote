@@ -29,13 +29,15 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Verify tag matches pyproject.toml version
+      - name: Verify tag matches pyproject.toml and server.json versions
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           TAG_VER="${GITHUB_REF_NAME#v}"
           PKG_VER="$(uv run --no-project python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
-          echo "Tag: $TAG_VER | Package: $PKG_VER"
+          MCP_VER="$(uv run --no-project python -c 'import json; d = json.load(open("server.json", encoding="utf-8")); assert d["version"] == d["packages"][0]["version"]; print(d["version"])')"
+          echo "Tag: $TAG_VER | Package: $PKG_VER | server.json: $MCP_VER"
           test "$TAG_VER" = "$PKG_VER"
+          test "$TAG_VER" = "$MCP_VER"
 
       - name: Lint & JS syntax check
         run: |
@@ -54,6 +56,13 @@ jobs:
 
       - name: Build wheel & sdist
         run: uv build
+
+      - name: Upload built distributions for PyPI publishing
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
 
       - name: Extract release notes from CHANGELOG.md
         if: startsWith(github.ref, 'refs/tags/v')
@@ -102,3 +111,23 @@ jobs:
               gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${rel_id}" || true
             fi
           done
+
+  publish-pypi:
+    name: Publish package to PyPI (Trusted Publishing)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/astropilote
+    permissions:
+      id-token: write
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

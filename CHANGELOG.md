@@ -2,6 +2,13 @@
 
 All notable changes to **AstroPilote** will be documented in this file.
 
+## [1.1.2] - 2026-12-31
+
+### Highlights
+- **Zero-Clone PyPI & MCP Registry Support (`uvx astropilote --mcp`)**: Added automatic per-user data directory fallback when installed as a wheel outside a source checkout, `astropilote --mcp` CLI flag, and stdout-safe `stdio` transport redirection so MCP catalog auto-bootstrapping never interferes with JSON-RPC frames.
+- **Official MCP Registry Manifest**: Added `server.json` (`io.github.waxguillermo/astropilote`) and automated PyPI Trusted Publishing in `.github/workflows/release.yml`.
+- **Architecture Infographic**: Replaced the Mermaid diagram in `README.md` and `docs/ARCHITECTURE.md` with a visual architecture diagram (`docs/assets/architecture.png`).
+
 ## [1.1.1] - 2026-12-19
 
 ### Highlights

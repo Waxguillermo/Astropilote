@@ -71,9 +71,22 @@ docker compose up --build
 # Opens on http://127.0.0.1:8000 and connects to host Ollama at host.docker.internal:11434
 ```
 
-### Use as an MCP Server (Claude Desktop / Cursor)
+### Use as an MCP Server (Claude Desktop / Cursor / VS Code)
 
-Add `astropilote-mcp` to your MCP client configuration to give Claude Desktop or Cursor exact ephemeris, weather, and OpenNGC lookup tools:
+Add AstroPilote to your MCP client configuration to give Claude Desktop, Cursor, or VS Code 6 read-only deterministic astronomy tools (`search_catalog`, `get_object`, `geocode`, `night`, `weather`, `visibility`) with zero API key required:
+
+```json
+{
+  "mcpServers": {
+    "astropilote": {
+      "command": "uvx",
+      "args": ["astropilote", "--mcp"]
+    }
+  }
+}
+```
+
+Or run directly from a local git clone:
 
 ```json
 {
@@ -144,3 +157,5 @@ AstroPilote is actively looking for feedback from amateur astronomers, astrophot
 ## License & Data Attribution
 
 Source code is released under the [MIT License](LICENSE). External datasets downloaded at runtime (OpenNGC, English Wikipedia, Open-Meteo, Nominatim) remain under their respective open licenses (see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)).
+
+<!-- mcp-name: io.github.waxguillermo/astropilote -->

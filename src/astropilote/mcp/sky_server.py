@@ -6,6 +6,8 @@ Uses MCP SDK 2.x, stdio transport. Do not print to stdout from an MCP server.
 
 from __future__ import annotations
 
+import contextlib
+import sys
 from datetime import date
 from typing import Annotated
 
@@ -147,7 +149,8 @@ def visibility(
 
 def main() -> None:
     """Run the standalone read-only AstroPilote MCP server over stdio."""
-    setup_tracing()
+    with contextlib.redirect_stdout(sys.stderr):
+        setup_tracing()
     mcp.run(transport="stdio")
 
 

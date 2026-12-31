@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -42,7 +44,10 @@ def invoke(action: Callable[[], Any]) -> CallToolResult:
       so neither tracebacks nor internal state leak.
     """
     try:
-        return _result({"ok": True, "data": action()})
+        # Never allow library or auto-bootstrap print() calls to corrupt MCP JSON-RPC on stdout.
+        with contextlib.redirect_stdout(sys.stderr):
+            data = action()
+        return _result({"ok": True, "data": data})
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         return _result(
             error_payload(

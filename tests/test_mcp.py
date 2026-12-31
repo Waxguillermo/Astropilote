@@ -117,3 +117,44 @@ def test_invoke_types_value_errors_and_hides_unexpected_exceptions() -> None:
     assert crashed.structured_content["error"]["code"] == "TOOL_EXECUTION_ERROR"
     assert "internal-secret" not in json.dumps(crashed.structured_content)
     assert json.loads(crashed.content[0].text) == crashed.structured_content
+
+
+def test_invoke_redirects_stdout_prints_to_stderr(capsys) -> None:
+    def noisy_tool() -> dict[str, str]:
+        print("bootstrap progress should never leak to stdout")
+        return {"status": "ok"}
+
+    result = invoke(noisy_tool)
+    captured = capsys.readouterr()
+    assert not result.is_error
+    assert captured.out == ""
+    assert "bootstrap progress should never leak to stdout" in captured.err
+
+
+def test_settings_derives_index_paths_from_custom_data_dir(tmp_path) -> None:
+    from astropilote.config import Settings
+
+    custom = tmp_path / "astro-cache"
+    cfg = Settings(DATA_DIR=custom)
+    assert cfg.data_dir == custom
+    assert cfg.sqlite_index_path == custom / "index" / "astropilote.sqlite3"
+    assert cfg.bm25_path == custom / "index" / "bm25"
+    assert cfg.vectors_path == custom / "index" / "vectors.npz"
+
+
+def test_server_json_manifest_matches_pyproject_and_readme() -> None:
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    pkg_version = pyproject["project"]["version"]
+    manifest = json.loads((root / "server.json").read_text(encoding="utf-8"))
+    readme = (root / "README.md").read_text(encoding="utf-8")
+
+    assert manifest["name"] == "io.github.waxguillermo/astropilote"
+    assert manifest["version"] == pkg_version
+    assert manifest["packages"][0]["registryType"] == "pypi"
+    assert manifest["packages"][0]["identifier"] == "astropilote"
+    assert manifest["packages"][0]["version"] == pkg_version
+    assert f"mcp-name: {manifest['name']}" in readme

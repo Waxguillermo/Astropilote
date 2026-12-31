@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "astropilote"
-version = "1.1.1"
+version = "1.1.2"
 description = "Local-first open-source astronomy & astrophotography copilot with exact Astropy ephemeris, full OpenNGC catalog, ASTAP/Astrometry WCS plate-solving, N.I.N.A./Stellarium exports, and MCP server."
 readme = "README.md"
 requires-python = ">=3.11,<3.15"

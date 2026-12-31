@@ -2,22 +2,45 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from datetime import date
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _REPO_ROOT = PROJECT_ROOT
+_IS_SOURCE_CHECKOUT = (PROJECT_ROOT / "pyproject.toml").is_file()
+
+
+def _default_data_dir() -> Path:
+    """Resolve the default data directory for both source checkouts and installed wheels (`uvx`)."""
+    if _IS_SOURCE_CHECKOUT:
+        return PROJECT_ROOT / "data"
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data:
+        return Path(xdg_data) / "astropilote"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "astropilote"
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            return Path(local_app) / "astropilote"
+    return Path.home() / ".local" / "share" / "astropilote"
+
+
+def _default_env_file() -> str:
+    return str(PROJECT_ROOT / ".env") if _IS_SOURCE_CHECKOUT else ".env"
 
 
 class Settings(BaseSettings):
     """Application settings loaded from `.env` or environment variables."""
 
     model_config = SettingsConfigDict(
-        env_file=str(PROJECT_ROOT / ".env"),
+        env_file=_default_env_file(),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -79,22 +102,33 @@ class Settings(BaseSettings):
 
     # --- Storage Paths ---
     data_dir: Path = Field(
-        default_factory=lambda: PROJECT_ROOT / "data",
+        default_factory=_default_data_dir,
         alias="DATA_DIR",
     )
     sqlite_index_path: Path = Field(
-        default_factory=lambda: PROJECT_ROOT / "data" / "index" / "astropilote.sqlite3",
+        default_factory=lambda: _default_data_dir() / "index" / "astropilote.sqlite3",
         alias="SQLITE_INDEX_PATH",
     )
     bm25_path: Path = Field(
-        default_factory=lambda: PROJECT_ROOT / "data" / "index" / "bm25",
+        default_factory=lambda: _default_data_dir() / "index" / "bm25",
         alias="BM25_PATH",
     )
     vectors_path: Path = Field(
-        default_factory=lambda: PROJECT_ROOT / "data" / "index" / "vectors.npz",
+        default_factory=lambda: _default_data_dir() / "index" / "vectors.npz",
         alias="VECTORS_PATH",
     )
     eval_offline_mode: bool = Field(default=False, alias="EVAL_OFFLINE_MODE")
+
+    @model_validator(mode="after")
+    def _sync_index_paths_with_data_dir(self) -> Settings:
+        """Keep derived index paths inside `data_dir` unless explicitly overridden."""
+        if "sqlite_index_path" not in self.model_fields_set:
+            self.sqlite_index_path = self.data_dir / "index" / "astropilote.sqlite3"
+        if "bm25_path" not in self.model_fields_set:
+            self.bm25_path = self.data_dir / "index" / "bm25"
+        if "vectors_path" not in self.model_fields_set:
+            self.vectors_path = self.data_dir / "index" / "vectors.npz"
+        return self
 
     # --- Optional Observability: Arize Phoenix (requires `uv sync --extra tracing`) ---
     phoenix_enabled: bool = Field(default=False, alias="PHOENIX_ENABLED")
